@@ -80,9 +80,9 @@ NSString* taskCursor(NSDictionary* task) {
 @property NSDictionary* senderMessage;
 @property NSString* sender;
 @property NSMutableDictionary* value;
-// Automatic reviews are claimed only by the helper's background worker and
-// manual (explicit card or HTTP) reviews only by the terminal's agent.
-@property BOOL background;
+// Submitted without a card URL, so TextMate chose the reviewer. A retry with
+// the same messageId must use the same delivery mode.
+@property BOOL automatic;
 @end
 @implementation TerminalA2ATask
 @end
@@ -152,10 +152,39 @@ NSString* taskCursor(NSDictionary* task) {
     if(!route.watch) return;
     dispatch_source_cancel(route.watch);
     route.watch = nil;
-    if(_reviewers[route.terminal] == route) [_reviewers removeObjectForKey:route.terminal];
+    if(_reviewers[route.terminal] == route) {
+        [_reviewers removeObjectForKey:route.terminal];
+        if(self.sessionEnded) self.sessionEnded(route.terminal);
+    }
     unlink(route.credentialFile.fileSystemRepresentation);
-    for(TerminalA2ATask* task in route.tasks)
-        if(active(task.value)) updateStatus(task.value, failed, @"The receiving terminal or MCP session closed.");
+    for(TerminalA2ATask* task in route.tasks) {
+        if(!active(task.value)) continue;
+        [self withdraw:task route:route];
+        updateStatus(task.value, failed, @"The receiving terminal or MCP session closed.");
+    }
+}
+
+// An automatic request is typed into the reviewer's terminal once that agent can
+// take a prompt; once claimed, canceled, or failed, it must not be typed at all.
+- (void)announce:(TerminalA2ATask*)task route:(TerminalA2ARoute*)route {
+    if(self.terminalInput)
+        self.terminalInput(route.terminal, task.value[@"id"], [NSString stringWithFormat:@"TextMate: review request %@ is waiting. Use a2a_claim to take it, review the diff independently, and answer with a2a_reply.", task.value[@"id"]]);
+}
+
+- (void)withdraw:(TerminalA2ATask*)task route:(TerminalA2ARoute*)route {
+    if(task.automatic && [task.value[@"status"][@"state"] isEqual:submitted] && self.terminalInput)
+        self.terminalInput(route.terminal, task.value[@"id"], nil);
+}
+
+// Sessions blocked in a2a_send_review until their automatic review is answered.
+// They cannot take a prompt meanwhile, so choosing one could deadlock two agents
+// reviewing each other.
+- (NSSet<NSString*>*)waitingSessions {
+    NSMutableSet* waiting = [NSMutableSet set];
+    for(TerminalA2ARoute* route in _routes)
+        for(TerminalA2ATask* task in route.tasks)
+            if(task.automatic && active(task.value)) [waiting addObject:task.sender];
+    return waiting;
 }
 
 - (void)revokeSession:(NSString*)session {
@@ -229,7 +258,7 @@ NSString* taskCursor(NSDictionary* task) {
     };
 }
 
-- (NSDictionary*)submit:(NSDictionary*)request route:(TerminalA2ARoute*)route sender:(NSString*)sender background:(BOOL)background {
+- (NSDictionary*)submit:(NSDictionary*)request route:(TerminalA2ARoute*)route sender:(NSString*)sender automatic:(BOOL)automatic {
     NSDictionary* config = request[@"configuration"];
     id immediate = [config isKindOfClass:NSDictionary.class] ? config[@"returnImmediately"] : nil;
     if(immediate != (__bridge id)kCFBooleanTrue)
@@ -261,7 +290,7 @@ NSString* taskCursor(NSDictionary* task) {
     message = @{ @"messageId": message[@"messageId"], @"role": @"ROLE_USER", @"parts": [textParts copy] };
     for(TerminalA2ATask* task in route.tasks) {
         if(![task.sender isEqual:sender] || ![task.senderMessage[@"messageId"] isEqual:message[@"messageId"]]) continue;
-        if(![task.senderMessage isEqual:message] || task.background != background)
+        if(![task.senderMessage isEqual:message] || task.automatic != automatic)
             return TerminalA2AProblem(409, @"message_id_conflict", @"messageId already refers to a different message or delivery mode.");
         return @{ @"task": [task.value copy] };
     }
@@ -277,7 +306,7 @@ NSString* taskCursor(NSDictionary* task) {
     TerminalA2ATask* task = [[TerminalA2ATask alloc] init];
     task.sender = sender;
     task.senderMessage = message;
-    task.background = background;
+    task.automatic = automatic;
     NSMutableDictionary* history = [message mutableCopy];
     history[@"taskId"] = taskID;
     history[@"contextId"] = context;
@@ -292,6 +321,7 @@ NSString* taskCursor(NSDictionary* task) {
         if([task.sender isEqual:sender] && [task.value[@"id"] isEqual:taskID]) {
             if(cancel && ![task.value[@"status"][@"state"] isEqual:canceled]) {
                 if(!active(task.value)) return TerminalA2AProblem(400, @"task_not_cancelable", @"Only a queued or in-progress task can be canceled.");
+                [self withdraw:task route:route];
                 updateStatus(task.value, canceled);
             }
             return [task.value copy];
@@ -388,7 +418,7 @@ NSString* taskCursor(NSDictionary* task) {
     if(!validBearer(headers[@"authorization"], route.bearer))
         return TerminalA2AProblem(401, @"unauthenticated", @"A reviewer bearer credential is required.");
     if([method isEqual:@"POST"] && [suffix isEqual:@"message:send"])
-        return body ? [self submit:body route:route sender:httpSender background:NO] : TerminalA2AProblem(400, @"invalid_request", @"Expected a JSON object.");
+        return body ? [self submit:body route:route sender:httpSender automatic:NO] : TerminalA2AProblem(400, @"invalid_request", @"Expected a JSON object.");
     if([method isEqual:@"GET"] && [suffix isEqual:@"tasks"])
         return [self listTasks:route query:query];
     if(segments.count == 5 && [segments[3] isEqual:@"tasks"]) {
@@ -435,27 +465,32 @@ NSString* taskCursor(NSDictionary* task) {
                 if([task.sender isEqual:session] && [task.senderMessage[@"messageId"] isEqual:arguments[@"messageId"]]) { prior = task; break; }
             if(prior) { priorRoute = candidate; break; }
         }
-        if(prior && (prior.background != discover || (!discover && ![[self cardURL:priorRoute] isEqual:arguments[@"cardUrl"]])))
+        if(prior && (prior.automatic != discover || (!discover && ![[self cardURL:priorRoute] isEqual:arguments[@"cardUrl"]])))
             return editor_context::failure(@"messageId already refers to a different message, reviewer, or delivery mode.", @"message_id_conflict");
     }
     if(discover) {
         if(!sender.projectId || sender.peer != peer)
             return editor_context::failure(@"Register this session with its project before requesting automatic review.", @"reviewer_unavailable");
-        // Retries stay on the original route, even if another worker is now available
-        // or the original one has since retired: its retained task is the answer.
+        // Another terminal's agent reviews, never the sender's own. Retries stay on
+        // the original route, even if another reviewer is now available or the
+        // original one has since retired: its retained task is the answer.
         TerminalA2ARoute* selected = priorRoute;
+        BOOL busy = NO;
         if(!selected) {
+            NSSet* waiting = [self waitingSessions];
             NSUInteger bestLoad = NSUIntegerMax;
             for(TerminalA2ARoute* candidate in _routes) {
-                if(!candidate.watch || !candidate.automatic || ![candidate.projectId isEqual:sender.projectId]) continue;
+                if(!candidate.watch || !candidate.automatic || [candidate.terminal isEqual:session] || ![candidate.projectId isEqual:sender.projectId]) continue;
+                if([waiting containsObject:candidate.terminal]) { busy = YES; continue; }
                 NSUInteger pending = 0;
                 for(TerminalA2ATask* task in candidate.tasks) if(active(task.value)) ++pending;
                 if(pending >= taskLimit) continue;
-                NSUInteger load = pending * 2 + ([candidate.terminal isEqual:session] ? 1 : 0);
-                if(load < bestLoad) { selected = candidate; bestLoad = load; }
+                if(pending < bestLoad) { selected = candidate; bestLoad = pending; }
             }
         }
-        if(!selected) return editor_context::failure(@"No automatic reviewer is connected for this project. Install Codex CLI and reconnect a TextMate agent.", @"reviewer_unavailable");
+        if(!selected && busy)
+            return editor_context::failure(@"Every other agent for this project is waiting for a review of its own. Use a2a_claim to take any review waiting for this session and answer it with a2a_reply, then request your review again.", @"reviewer_busy");
+        if(!selected) return editor_context::failure(@"No other agent is running for this project in a TextMate terminal. Start one, for example with tm-claude or tm-codex, in another terminal tab, then request the review again.", @"reviewer_unavailable");
         NSMutableDictionary* resolved = [arguments mutableCopy];
         resolved[@"cardUrl"] = [self cardURL:selected];
         arguments = resolved;
@@ -468,7 +503,7 @@ NSString* taskCursor(NSDictionary* task) {
             else result = [self submit:@{
                 @"configuration": @{ @"returnImmediately": @YES },
                 @"message": @{ @"messageId": arguments[@"messageId"] ?: uuid(), @"role": @"ROLE_USER", @"parts": @[@{ @"text": arguments[@"review"] }] },
-            } route:route sender:session background:discover];
+            } route:route sender:session automatic:discover];
             if([result[@"status"] isKindOfClass:NSNumber.class]) return editor_context::failure(result[@"detail"], result[@"code"]);
             if(discover && result[@"task"]) {
                 TerminalA2ATask* submittedTask = nil;
@@ -476,6 +511,9 @@ NSString* taskCursor(NSDictionary* task) {
                     if([task.value[@"id"] isEqual:result[@"task"][@"id"]]) submittedTask = task;
                 if(submittedTask && !submittedTask.value[@"metadata"])
                     submittedTask.value[@"metadata"] = @{ @"textmate": @{ @"sourceDirectory": sender.projectPath } };
+                // A new request is announced in the reviewer's terminal, where the user
+                // watches its agent claim it; a retry was announced the first time.
+                if(submittedTask && !prior) [self announce:submittedTask route:route];
                 return @{ @"cardUrl": [self cardURL:route], @"task": [submittedTask.value copy] ?: result[@"task"] };
             }
             return result;
@@ -484,13 +522,12 @@ NSString* taskCursor(NSDictionary* task) {
     }
 
     TerminalA2ARoute* route = _reviewers[session];
-    BOOL background = [method isEqual:editor_context::a2a_background_claim] || [method isEqual:editor_context::a2a_background_reply];
-    if([method isEqual:@"a2a_reply"] || [method isEqual:editor_context::a2a_background_reply]) {
+    if([method isEqual:@"a2a_reply"]) {
         if(!route || route.peer != peer) return editor_context::failure(@"Opt in from this MCP session first.", @"reviewer_unavailable");
         NSString* outcome = arguments[@"outcome"];
         NSString* nextState = [outcome isEqual:@"rejected"] ? rejected : [outcome isEqual:@"failed"] ? failed : completed;
         for(TerminalA2ATask* task in route.tasks) {
-            if(task.background != background || ![task.value[@"id"] isEqual:arguments[@"taskId"]]) continue;
+            if(![task.value[@"id"] isEqual:arguments[@"taskId"]]) continue;
             NSString* findings = arguments[@"findings"];
             NSString* state = task.value[@"status"][@"state"];
             if([state isEqual:nextState]) {
@@ -522,14 +559,17 @@ NSString* taskCursor(NSDictionary* task) {
     if(!route || route.peer != peer) return editor_context::failure(@"Opt in from this MCP session first.", @"reviewer_unavailable");
     if(arguments[@"taskId"]) {
         for(TerminalA2ATask* task in route.tasks)
-            if(task.background == background && [task.value[@"id"] isEqual:arguments[@"taskId"]])
+            if([task.value[@"id"] isEqual:arguments[@"taskId"]])
                 return @{ @"task": [task.value copy], @"windowId": window[@"windowId"] };
         return editor_context::failure(@"Task not found for this reviewer.", @"task_not_found");
     }
     for(NSString* state in @[working, submitted]) {
         for(TerminalA2ATask* task in route.tasks) {
-            if(task.background != background || ![task.value[@"status"][@"state"] isEqual:state]) continue;
-            if([state isEqual:submitted]) updateStatus(task.value, working);
+            if(![task.value[@"status"][@"state"] isEqual:state]) continue;
+            if([state isEqual:submitted]) {
+                [self withdraw:task route:route];
+                updateStatus(task.value, working);
+            }
             return @{ @"task": [task.value copy], @"windowId": window[@"windowId"] };
         }
     }

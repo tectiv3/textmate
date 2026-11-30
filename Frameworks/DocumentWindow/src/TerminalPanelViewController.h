@@ -38,6 +38,11 @@ extern NSString* const kTerminalPanelPositionBottom;
 @property (nonatomic, readonly) BOOL hasTerminal; // YES once a shell has been started or received
 - (void)startTerminal; // starts the first shell in the directory from terminalDirectoryProvider
 - (void)focusTerminal;
+// Types `text` as a prompt for the agent in a session once it reports that it is idle
+// and the user has no unsent input there; nil `text` withdraws the prompt under `key`.
+- (void)queueAgentPrompt:(NSString*)text key:(NSString*)key session:(NSUUID*)identifier;
+// An agent's state as its hooks report it, shown and used like its own OSC 7501 reports.
+- (void)reportAgentState:(NSString*)state kind:(NSString*)kind session:(NSUUID*)identifier;
 - (void)applyTerminalFont:(NSFont*)font;
 - (void)applyTerminalBackground:(NSColor*)background foreground:(NSColor*)foreground caret:(NSColor*)caret selection:(NSColor*)selection syntaxColors:(NSArray<NSColor*>*)syntaxColors;
 @property (nonatomic, readonly) BOOL terminalHasRunningWork; // a session is running a foreground program

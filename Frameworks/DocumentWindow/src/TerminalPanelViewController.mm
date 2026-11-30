@@ -303,6 +303,20 @@ typedef NS_ENUM(NSInteger, TerminalDividerDrag) {
 #endif
 }
 
+- (void)queueAgentPrompt:(NSString*)text key:(NSString*)key session:(NSUUID*)identifier
+{
+#if HAVE_OAK_SWIFTUI
+	[_terminalController queueAgentPrompt:text key:key session:identifier];
+#endif
+}
+
+- (void)reportAgentState:(NSString*)state kind:(NSString*)kind session:(NSUUID*)identifier
+{
+#if HAVE_OAK_SWIFTUI
+	[_terminalController reportAgentState:state kind:kind session:identifier];
+#endif
+}
+
 - (void)focusTerminal
 {
 #if HAVE_OAK_SWIFTUI

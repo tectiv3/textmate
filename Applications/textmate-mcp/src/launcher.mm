@@ -7,6 +7,11 @@ static NSString* toml_string(NSString* value) {
     NSString* encoded = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     return [encoded substringWithRange:NSMakeRange(1, encoded.length-2)];
 }
+// Codex hook events and the state each one reports for the terminal's tab.
+static NSArray<NSArray<NSString*>*>* codex_status_hooks() {
+    return @[@[@"SessionStart", @"idle"], @[@"UserPromptSubmit", @"working"], @[@"PermissionRequest", @"blocked permission"],
+             @[@"PostToolUse", @"working"], @[@"Stop", @"done"], @[@"Interrupt", @"idle"], @[@"SessionEnd", @"clear"]];
+}
 int main(int argc, char const* argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
@@ -30,9 +35,19 @@ int main(int argc, char const* argv[]) {
         launcher::prepareReviewEnvironment();
         NSString* helper = launcher::helper();
         if(!helper) { fprintf(stderr, "tm-codex: The bundled textmate-mcp helper is missing. Rebuild or reinstall TextMate.\n"); return 1; }
-        NSString* configuration = [NSString stringWithFormat:@"mcp_servers.textmate={command=%@,args=[],env={},env_vars=[\"TM_CONTEXT_SOCKET\",\"TM_CONTEXT_SESSION\",\"TM_CONTEXT_TOKEN\",\"TM_A2A_PROJECT\",\"TM_A2A_AUTOMATIC\",\"TM_CODEX_COMMAND\"],enabled=true,required=true,tool_timeout_sec=720}", toml_string(helper)];
+        NSString* configuration = [NSString stringWithFormat:@"mcp_servers.textmate={command=%@,args=[],env={},env_vars=[\"TM_CONTEXT_SOCKET\",\"TM_CONTEXT_SESSION\",\"TM_CONTEXT_TOKEN\",\"TM_A2A_PROJECT\",\"TM_A2A_AUTOMATIC\"],enabled=true,required=true,tool_timeout_sec=720}", toml_string(helper)];
         // Global options must precede subcommands such as exec and resume.
         NSMutableArray<NSString*>* arguments = [NSMutableArray arrayWithObjects:@"--no-daemon", @"-c", configuration, nil];
+        if(![@(getenv("TM_A2A_AUTOMATIC") ?: "") isEqual:@"0"]) {
+            // Codex reports no terminal status, so its hooks report it through the helper. TextMate
+            // types a review request into the tab only while the agent reports that it is at rest.
+            // The commands name the helper by variable, so their text, which Codex trusts by
+            // hash once the user approves them in /hooks, stays the same across installs.
+            if(setenv("TM_MCP_SERVER", helper.fileSystemRepresentation, 1)) { fprintf(stderr, "tm-codex: Cannot set the helper path.\n"); return 1; }
+            for(NSArray<NSString*>* hook in codex_status_hooks())
+                [arguments addObjectsFromArray:@[@"-c", [NSString stringWithFormat:@"hooks.%@=[{hooks=[{type=\"command\",command=%@,timeout=2}]}]",
+                    hook[0], toml_string([@"\"$TM_MCP_SERVER\" --report-status " stringByAppendingString:hook[1]])]]];
+        }
         for(int i = 1; i < argc; ++i) [arguments addObject:@(argv[i])];
         return launcher::execute(codex, arguments, @"tm-codex");
     }
