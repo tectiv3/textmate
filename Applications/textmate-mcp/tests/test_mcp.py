@@ -21,15 +21,16 @@ EXECUTABLE = str(Path(sys.argv.pop(1)).resolve())
 VALIDATOR = str(Path(sys.argv.pop(1)).resolve()) if len(sys.argv) > 1 else None
 
 # Run from a TextMate agent terminal, the helper under test would inherit that
-# session's automatic-review settings and register a background worker. Tests
-# that exercise automatic review set these explicitly.
+# session's automatic-review settings and register as a reviewer. Tests that
+# exercise automatic review set these explicitly.
 for variable in ("TM_A2A_AUTOMATIC", "TM_A2A_PROJECT", "TM_CODEX_COMMAND"):
     os.environ.pop(variable, None)
 
 
-# Methods the helper uses for its own transport (--check and change-token
-# polling). validate_arguments accepts them; they are not MCP tools.
-INTERNAL_METHODS = {"get_connection_status", "get_editor_change_token", "a2a_claim_background", "a2a_reply_background"}
+# Methods the helper uses for its own transport (--check, change-token
+# polling, and --report-status from agent hooks). validate_arguments accepts
+# them; they are not MCP tools.
+INTERNAL_METHODS = {"get_connection_status", "get_editor_change_token", "report_agent_status"}
 
 
 def github_copilot_cli():
@@ -153,52 +154,32 @@ class MCPTests(unittest.TestCase):
                 process.kill(); process.wait()
             process.stdin.close(); process.stdout.close(); process.stderr.close()
 
-    def test_automatic_review_registers_runs_and_returns_findings(self):
+    def test_automatic_review_waits_for_another_terminals_agent(self):
         with tempfile.TemporaryDirectory(prefix="tm-auto-review-", dir="/tmp") as directory:
-            stub = Path(directory) / "codex"
-            proof = Path(directory) / "worker.json"
-            stub.write_text("#!" + sys.executable + "\n" +
-                "import json, os, pathlib, sys\n" +
-                "args = sys.argv[1:]\n" +
-                "prompt = sys.stdin.read()\n" +
-                "pathlib.Path(" + repr(str(proof)) + ").write_text(json.dumps({" +
-                "'args': args, 'prompt': prompt, 'cwd': os.getcwd(), " +
-                "'credentials': [k for k in os.environ if k.startswith('TM_CONTEXT_')]}))\n" +
-                "pathlib.Path(args[args.index('--output-last-message')+1]).write_text('src/example.cc:12 has a regression.')\n")
-            stub.chmod(0o700)
             registrations = []
             review = {"id": "review-1", "status": {"state": "TASK_STATE_SUBMITTED"},
                       "history": [{"parts": [{"text": "FIXED DIFF CONTENT"}]}],
                       "metadata": {"textmate": {"sourceDirectory": directory}}}
-            queued = threading.Event()
+            polls = []
             def serve(message, _):
                 method = message["method"]
                 if method == "a2a_opt_in":
                     registrations.append(message["arguments"])
                     return {"cardUrl": "local-card", "windowId": "review-window"}
                 if method == "a2a_send_review":
-                    queued.set()
                     return {"cardUrl": "local-card", "task": review}
-                if method == "a2a_claim":
-                    raise AssertionError("the background worker used the agent's claim")
-                if method == "a2a_claim_background":
-                    if not queued.is_set(): return {"task": None}
-                    if review["status"]["state"] == "TASK_STATE_COMPLETED" and not message["arguments"].get("taskId"):
-                        return {"task": None}
-                    if review["status"]["state"] == "TASK_STATE_SUBMITTED":
-                        review["status"]["state"] = "TASK_STATE_WORKING"
-                    return {"task": review}
-                if method == "a2a_reply":
-                    raise AssertionError("the background worker used the agent's reply")
-                if method == "a2a_reply_background":
-                    args = message["arguments"]
-                    review["status"]["state"] = "TASK_STATE_COMPLETED"
-                    review["artifacts"] = [{"parts": [{"text": args["findings"]}]}]
+                if method in ("a2a_claim", "a2a_reply"):
+                    raise AssertionError("the helper took or answered a review itself")
+                if method == "a2a_get_task":
+                    # The agent in the other terminal answers after the helper has waited a while.
+                    polls.append(method)
+                    if len(polls) == 3:
+                        review["status"]["state"] = "TASK_STATE_COMPLETED"
+                        review["artifacts"] = [{"parts": [{"text": "src/example.cc:12 has a regression."}]}]
                     return review
-                if method == "a2a_get_task": return review
                 raise AssertionError(method)
             with context_server(serve) as environment:
-                environment.update(TM_A2A_PROJECT=directory, TM_A2A_AUTOMATIC="1", TM_CODEX_COMMAND=str(stub))
+                environment.update(TM_A2A_PROJECT=directory, TM_A2A_AUTOMATIC="1")
                 process = subprocess.Popen([EXECUTABLE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                            stderr=subprocess.PIPE, text=True, env=environment)
                 try:
@@ -209,22 +190,19 @@ class MCPTests(unittest.TestCase):
                     replies = queue.Queue()
                     reader = threading.Thread(target=lambda: [replies.put(json.loads(line)) for line in process.stdout])
                     reader.start()
-                    initialized = replies.get(timeout=5)
-                    self.assertIn("Before reporting a coding task complete", initialized["result"]["instructions"])
+                    instructions = replies.get(timeout=5)["result"]["instructions"]
+                    self.assertIn("Before reporting a coding task complete", instructions)
+                    self.assertIn("another terminal tab", instructions)
+                    self.assertIn("use a2a_claim", instructions)
                     result = replies.get(timeout=10)["result"]
                     self.assertFalse(result["isError"])
                     task = json.loads(result["content"][0]["text"])["task"]
                     self.assertEqual(task["status"]["state"], "TASK_STATE_COMPLETED")
                     self.assertIn("src/example.cc:12", task["artifacts"][0]["parts"][0]["text"])
+                    self.assertGreaterEqual(len(polls), 3)
                     # NSString symlink resolution drops macOS's /private prefix; compare real paths.
                     self.assertEqual(os.path.realpath(registrations[0]["projectPath"]), os.path.realpath(directory))
                     self.assertTrue(registrations[0]["automatic"])
-                    worker = json.loads(proof.read_text())
-                    self.assertEqual(worker["credentials"], [])
-                    self.assertIn("FIXED DIFF CONTENT", worker["prompt"])
-                    self.assertEqual(worker["args"][worker["args"].index("--sandbox")+1], "read-only")
-                    self.assertIn("--ignore-user-config", worker["args"][worker["args"].index("exec"):])
-                    self.assertEqual(worker["cwd"], os.path.realpath(directory))
                 finally:
                     process.stdin.close()
                     try: process.wait(timeout=6)
@@ -641,7 +619,7 @@ class MCPTests(unittest.TestCase):
             shutil.copy2(EXECUTABLE, app / "textmate-mcp")
             shutil.copy2(launcher, app / "tm-codex")
             stub = Path(directory) / "codex-stub"
-            stub.write_text("#!" + sys.executable + "\nimport json, os, sys\nprint(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd(), 'session': os.environ['TM_CONTEXT_SESSION']}))\nsys.exit(23)\n")
+            stub.write_text("#!" + sys.executable + "\nimport json, os, sys\nprint(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd(), 'session': os.environ['TM_CONTEXT_SESSION'], 'server': os.environ.get('TM_MCP_SERVER')}))\nsys.exit(23)\n")
             stub.chmod(0o700)
             with context_server(lambda message, _: {"windowId": "w", "documentName": "test"}) as environment:
                 environment["TM_CODEX_COMMAND"] = str(stub)
@@ -651,16 +629,52 @@ class MCPTests(unittest.TestCase):
                 actual = json.loads(process.stdout)
                 self.assertEqual(actual["cwd"], os.path.realpath(directory))
                 self.assertEqual(actual["session"], "test-session")
-                self.assertEqual(actual["args"][3:], ["-m", "example-model", "--", "prompt with spaces"])
-                self.assertEqual(actual["args"][-2:], ["--", "prompt with spaces"])
+                self.assertEqual(actual["args"][-4:], ["-m", "example-model", "--", "prompt with spaces"])
                 self.assertIn("--no-daemon", actual["args"])
                 config = tomllib.loads(actual["args"][actual["args"].index("-c")+1])["mcp_servers"]["textmate"]
                 self.assertEqual(config["command"], str((app / "textmate-mcp").resolve()))
                 self.assertEqual(config["env"], {})
                 self.assertEqual(config["env_vars"], ["TM_CONTEXT_SOCKET", "TM_CONTEXT_SESSION", "TM_CONTEXT_TOKEN",
-                                                      "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC", "TM_CODEX_COMMAND"])
+                                                      "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC"])
                 self.assertEqual(config["tool_timeout_sec"], 720)
                 self.assertNotIn(environment["TM_CONTEXT_TOKEN"], " ".join(actual["args"]))
+                # Status hooks: one per event, each a fixed command naming the helper by variable,
+                # so Codex's trust in them survives moving or updating TextMate.
+                overrides = [actual["args"][i+1] for i, a in enumerate(actual["args"][:-4]) if a == "-c"][1:]
+                hooks = {}
+                for override in overrides:
+                    (event, groups), = tomllib.loads(override)["hooks"].items()
+                    (handler,), = [group["hooks"] for group in groups]
+                    self.assertEqual((handler["type"], handler["timeout"]), ("command", 2))
+                    hooks[event] = handler["command"]
+                self.assertEqual(hooks, {event: '"$TM_MCP_SERVER" --report-status ' + state for event, state in {
+                    "SessionStart": "idle", "UserPromptSubmit": "working", "PermissionRequest": "blocked permission",
+                    "PostToolUse": "working", "Stop": "done", "Interrupt": "idle", "SessionEnd": "clear"}.items()})
+                self.assertEqual(actual["server"], str((app / "textmate-mcp").resolve()))
+                # Without automatic reviews nothing is typed into the tab, so no hooks are needed.
+                process = subprocess.run([str(app / "tm-codex")], cwd=directory, env=dict(environment, TM_A2A_AUTOMATIC="0"),
+                                         text=True, capture_output=True, timeout=5)
+                self.assertEqual(process.returncode, 23, process.stderr)
+                self.assertFalse(any(a.startswith("hooks.") for a in json.loads(process.stdout)["args"]))
+
+    def test_report_status_forwards_the_hook_state_silently(self):
+        received = []
+        def serve(message, _):
+            received.append((message["method"], message["arguments"]))
+            return {"reported": True}
+        with context_server(serve) as environment:
+            for arguments in (["blocked", "permission"], ["done"], ["bogus"], ["done", "permission"]):
+                process = subprocess.run([EXECUTABLE, "--report-status", *arguments], input='{"hook_event_name": "Stop"}',
+                                         env=environment, text=True, capture_output=True, timeout=5)
+                # Hook output and exit status feed back into the agent, so neither may change.
+                self.assertEqual((process.returncode, process.stdout, process.stderr), (0, "", ""))
+        self.assertEqual(received, [("report_agent_status", {"state": "blocked", "kind": "permission"}),
+                                    ("report_agent_status", {"state": "done"})])
+        # Outside a TextMate terminal the hook still succeeds quietly.
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("TM_CONTEXT_")}
+        process = subprocess.run([EXECUTABLE, "--report-status", "done"], input="{}", env=environment,
+                                 text=True, capture_output=True, timeout=5)
+        self.assertEqual((process.returncode, process.stdout, process.stderr), (0, "", ""))
 
 
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI is not installed")
@@ -733,7 +747,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in registered], ["textmate"])
         config = registered[0]["config"]
         self.assertEqual(config["command"], "/app/textmate-mcp")
-        self.assertEqual(config["env"], {key: "${%s}" % key for key in ("TM_CONTEXT_SOCKET", "TM_CONTEXT_SESSION", "TM_CONTEXT_TOKEN", "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC", "TM_CODEX_COMMAND")})
+        self.assertEqual(config["env"], {key: "${%s}" % key for key in ("TM_CONTEXT_SOCKET", "TM_CONTEXT_SESSION", "TM_CONTEXT_TOKEN", "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC")})
         self.assertEqual(config["exposure"], "direct")
         self.assertEqual(evaluate(None), [], "without a helper path nothing may be registered")
 
@@ -835,7 +849,7 @@ class MCPTests(unittest.TestCase):
                         self.assertEqual(config["command"], str((app / "textmate-mcp").resolve()))
                         self.assertEqual(config["type"], "stdio")
                         self.assertEqual(config["tools"], ["*"])
-                        self.assertEqual(config["env"], {key: "${%s}" % key for key in ("TM_CONTEXT_SOCKET", "TM_CONTEXT_SESSION", "TM_CONTEXT_TOKEN", "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC", "TM_CODEX_COMMAND")})
+                        self.assertEqual(config["env"], {key: "${%s}" % key for key in ("TM_CONTEXT_SOCKET", "TM_CONTEXT_SESSION", "TM_CONTEXT_TOKEN", "TM_A2A_PROJECT", "TM_A2A_AUTOMATIC")})
                         self.assertNotIn(environment["TM_CONTEXT_TOKEN"], " ".join(arguments))
                         self.assertEqual(len(received), 2)
                         self.assertTrue(all(m["token"] == environment["TM_CONTEXT_TOKEN"] for m in received))

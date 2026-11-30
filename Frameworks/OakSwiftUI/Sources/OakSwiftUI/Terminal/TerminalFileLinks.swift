@@ -115,6 +115,20 @@ final class FileLinkTerminalView: LocalProcessTerminalView {
     private var handledNativeLink = false
     private var hoverCache: (cell: [Int], time: TimeInterval, hit: (reference: TerminalFileReference, rects: [NSRect])?)?
 
+    /// Types a prompt for the agent straight to the program, bypassing the user-input path.
+    /// One bracketed paste then Return, in a single write: the agent cannot read it as a
+    /// burst of typing ending in a newline, and no keystroke can land in between.
+    func typePrompt(_ text: String) {
+        let scalars = text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let line = "\u{1b}[200~" + String(String.UnicodeScalarView(scalars)) + "\u{1b}[201~\r"
+        process?.send(data: Array(line.utf8)[...])
+    }
+
+    override func paste(_ sender: Any) {
+        owner?.terminalReceivedUserInput(self)
+        super.paste(sender)
+    }
+
     func clearFileLinkHistory() { directoryMarkers.removeAll(); hoverCache = nil; clearHighlight() }
 
     /// Looked up by selector in OakTextView.performKeyEquivalent: so editor bundle bindings skip the document while the terminal has focus.
@@ -337,6 +351,7 @@ final class FileLinkTerminalView: LocalProcessTerminalView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let text = TerminalFileDrop.text(for: TerminalFileDrop.fileURLs(from: sender.draggingPasteboard)) else { return false }
+        owner?.terminalReceivedUserInput(self)
         window?.makeFirstResponder(self)
         pasteText(text)
         return true

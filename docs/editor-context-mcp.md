@@ -24,7 +24,7 @@ The bundled command directory is appended to new terminals' PATH, so it never sh
 
 Install and sign in to [Codex CLI](https://learn.chatgpt.com/docs/cli) first if necessary. The launcher checks PATH, the ChatGPT application's bundled CLI, and common Homebrew locations. Set `TM_CODEX_COMMAND` to the absolute executable path for another installation. Codex must support `--no-daemon`; this ensures a terminal uses its own connection environment rather than a previously started shared server. An older CLI reporting an unknown option needs updating.
 
-The launcher neither writes Codex configuration nor places session credentials in command arguments. It passes the names of the environment variables Codex must forward, as described in [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp). User-supplied Codex configuration options still work and can override the launcher's settings.
+The launcher neither writes Codex configuration nor places session credentials in command arguments. With automatic reviews enabled it also passes seven status hooks; trust them once in Codex's `/hooks` so TextMate can tell when Codex is ready for a review request (see [A2A reviews](terminal-a2a.md#automatic-reviews)). It passes the names of the environment variables Codex must forward, as described in [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp). User-supplied Codex configuration options still work and can override the launcher's settings.
 
 ## Start Claude Code
 

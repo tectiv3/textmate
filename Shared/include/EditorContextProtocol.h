@@ -127,13 +127,9 @@ inline bool integer(id value, double maximum) {
 inline bool identifier(id value, NSUInteger limit = identifier_limit) {
     return [value isKindOfClass:NSString.class] && [value length] && [value length] <= limit;
 }
-// The helper's background reviewer claims and replies through internal methods
-// that are not MCP tools, so a model can neither take nor answer automatic reviews.
-static NSString* const a2a_background_claim = @"a2a_claim_background";
-static NSString* const a2a_background_reply = @"a2a_reply_background";
+static NSString* const report_agent_status = @"report_agent_status";
 inline bool is_a2a_tool(NSString* method) {
-    return [method hasPrefix:@"a2a_"] && ([tool_names() containsObject:method] ||
-        [method isEqual:a2a_background_claim] || [method isEqual:a2a_background_reply]);
+    return [method hasPrefix:@"a2a_"] && [tool_names() containsObject:method];
 }
 inline bool a2a_text(id value) {
     return identifier(value, a2a_text_limit) && [value canBeConvertedToEncoding:NSUTF8StringEncoding] &&
@@ -151,11 +147,11 @@ inline NSString* validate_arguments(NSString* method, NSDictionary* arguments) {
                 CFGetTypeID((__bridge CFTypeRef)arguments[@"automatic"]) == CFBooleanGetTypeID()
                 ? nil : @"Provide projectPath, projectId, and automatic together";
         }
-        if([method isEqual:@"a2a_claim"] || [method isEqual:a2a_background_claim])
+        if([method isEqual:@"a2a_claim"])
             return !arguments.count || (arguments.count == 1 && identifier(arguments[@"taskId"])) ? nil : @"Provide an optional taskId to check a claimed task";
         if([method isEqual:@"a2a_list_reviewers"])
             return arguments.count ? @"This tool takes no arguments" : nil;
-        if([method isEqual:@"a2a_reply"] || [method isEqual:a2a_background_reply]) {
+        if([method isEqual:@"a2a_reply"]) {
             id outcome = arguments[@"outcome"];
             return arguments.count == (outcome ? 3 : 2) && identifier(arguments[@"taskId"]) && a2a_text(arguments[@"findings"]) &&
                 (!outcome || [@[@"completed", @"rejected", @"failed"] containsObject:outcome])
@@ -169,6 +165,15 @@ inline NSString* validate_arguments(NSString* method, NSDictionary* arguments) {
         return arguments.count == 1 + (messageID ? 1 : 0) + (card ? 1 : 0) && (!card || identifier(card, path_limit)) &&
             a2a_text(arguments[@"review"]) && (!messageID || identifier(messageID))
             ? nil : @"Provide up to 64 KiB of review text, an optional cardUrl, and an optional messageId";
+    }
+    // Internal, not an MCP tool: an agent's hooks report its state for its own terminal
+    // (`textmate-mcp --report-status`), with OSC 7501's states plus clear.
+    if([method isEqual:report_agent_status]) {
+        id state = arguments[@"state"], kind = arguments[@"kind"];
+        BOOL validState = [@[@"idle", @"working", @"done", @"blocked", @"error", @"clear"] containsObject:state];
+        BOOL validKind = !kind || ([state isEqual:@"blocked"] && [@[@"permission", @"question", @"auth"] containsObject:kind]);
+        return arguments.count == (kind ? 2 : 1) && validState && validKind
+            ? nil : @"Provide a state of idle, working, done, blocked, error, or clear, and for blocked an optional kind of permission, question, or auth";
     }
     if([method isEqual:@"get_editor_context"] || [method isEqual:@"list_open_documents"] || [method isEqual:@"get_connection_status"] || [method isEqual:@"get_editor_change_token"])
         return arguments.count ? @"This tool takes no arguments" : nil;

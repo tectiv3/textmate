@@ -59,6 +59,8 @@ private final class TerminalContainer: NSView {
         var displayTitle: String { customTitle ?? title }
         var attention = TerminalAttention()
         var agentStatus = TerminalAgentStatus()
+        var prompts = TerminalAgentPrompts()
+        var reported = ReportedAgentStatus()
     }
     private var sessions: [Session] = []
     private var selectedID: Int?
@@ -68,9 +70,14 @@ private final class TerminalContainer: NSView {
     var sessionCount: Int { sessions.count }
     @objc public var sessionIdentifiers: [UUID] { sessions.map(\.uuid) }
     /// Unseen OSC 7501 completions, parallel to `sessionIdentifiers`; drives the tab bar dot.
-    @objc public var sessionNeedsAttention: [Bool] { sessions.map(\.attention.needsAttention) }
+    @objc public var sessionNeedsAttention: [Bool] { sessions.map { $0.attention.needsAttention || $0.prompts.hasPending } }
     /// Per-tab hover tooltip for that dot, parallel to `sessionIdentifiers`; "" means no tooltip.
-    @objc public var sessionToolTips: [String] { sessions.map(\.attention.toolTip) }
+    @objc public var sessionToolTips: [String] { sessions.map { session in
+        let toolTip = session.attention.toolTip
+        guard session.prompts.hasPending else { return toolTip }
+        let waiting = "Terminal: Review request waiting until the agent is idle and has no unsent input"
+        return toolTip.isEmpty ? waiting : toolTip + "\n" + waiting
+    } }
     /// Worst unseen state across this panel's sessions, as window subtitle text; nil when nothing needs the user.
     @objc public var attentionSubtitle: String? { TerminalAttention.subtitle(for: sessions.map(\.attention)) }
     @objc public var sessionTitles: [String] { sessions.map(\.displayTitle) }
@@ -125,7 +132,7 @@ private final class TerminalContainer: NSView {
         destination.started = true
         session.terminal.processDelegate = destination
         (session.terminal as? FileLinkTerminalView)?.owner = destination
-        destination.sessions.insert(Session(id: newID, uuid: session.uuid, terminal: session.terminal, title: session.title, customTitle: session.customTitle, attention: session.attention, agentStatus: session.agentStatus), at: min(max(0, insertionIndex), destination.sessions.count))
+        destination.sessions.insert(Session(id: newID, uuid: session.uuid, terminal: session.terminal, title: session.title, customTitle: session.customTitle, attention: session.attention, agentStatus: session.agentStatus, prompts: session.prompts, reported: session.reported), at: min(max(0, insertionIndex), destination.sessions.count))
         _ = destination.contextEnvironmentProvider?(session.uuid)
         destination.applyFont(destination.terminalFont)
         destination.updateTerminalColors()
@@ -287,7 +294,16 @@ private final class TerminalContainer: NSView {
         guard event.type == .keyDown, let window = source.window,
               event.window === window, window.firstResponder === source,
               terminal === source else { return false }
-        if let index = sessions.firstIndex(where: { $0.terminal === source }) { acknowledgeResults(at: index) }
+        if let index = sessions.firstIndex(where: { $0.terminal === source }) {
+            acknowledgeResults(at: index)
+            // Typing may leave a draft in the agent's input line, a plain Return sends it; shortcuts do neither.
+            let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            if !event.modifierFlags.contains(.command) {
+                let input: TerminalAgentPrompts.UserInput = plain && (event.keyCode == 36 || event.keyCode == 76) ? .submit :
+                    plain && event.keyCode == 53 ? .other : .edit
+                sessions[index].prompts.user(input)
+            }
+        }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // The app menu owns Ctrl+` so the panel can also be hidden from terminal focus.
         if modifiers == [.control] && event.charactersIgnoringModifiers == "`" { return false }
@@ -304,6 +320,42 @@ private final class TerminalContainer: NSView {
             return true
         }
         return false
+    }
+
+    /// Queues `text` as a prompt for the agent in a session, typed once that agent can
+    /// take it (see TerminalAgentPrompts); nil `text` withdraws the prompt under `key`.
+    @objc public func queueAgentPrompt(_ text: String?, key: String, session identifier: UUID) {
+        guard let index = sessions.firstIndex(where: { $0.uuid == identifier }) else { return }
+        if let text { sessions[index].prompts.queue(text, key: key) } else { sessions[index].prompts.withdraw(key: key) }
+        deliverPrompts(at: index)
+        rebuildTabs()
+    }
+
+    /// An agent's state as its hooks report it, for agents that emit no OSC 7501 themselves.
+    @objc public func reportAgentState(_ state: String, kind: String?, session identifier: UUID) {
+        guard let index = sessions.firstIndex(where: { $0.uuid == identifier }) else { return }
+        sessions[index].reported.report(state: state, kind: kind)
+        statusChanged(at: index, program: sessions[index].terminal.programStatusRecords)
+    }
+
+    private func statusChanged(at index: Int, program: [TerminalProgramStatus]) {
+        let records = program + sessions[index].reported.records
+        sessions[index].agentStatus.update(records)
+        _ = sessions[index].attention.update(records: records, isSelected: sessions[index].id == selectedID)
+        sessions[index].prompts.statusChanged(records.map(\.state))
+        deliverPrompts(at: index)
+        rebuildTabs()
+    }
+
+    private func deliverPrompts(at index: Int) {
+        guard let text = sessions[index].prompts.takeDeliverable() else { return }
+        (sessions[index].terminal as? FileLinkTerminalView)?.typePrompt(text)
+    }
+
+    /// Input the user gave a session other than by typing (paste, file drop).
+    func terminalReceivedUserInput(_ source: LocalProcessTerminalView) {
+        guard let index = sessions.firstIndex(where: { $0.terminal === source }) else { return }
+        sessions[index].prompts.user(.edit)
     }
 
     @objc public func focusTerminal() {
@@ -434,9 +486,7 @@ private final class TerminalContainer: NSView {
 
     public func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard let index = sessions.firstIndex(where: { $0.terminal === source }) else { return }
-        sessions[index].agentStatus.update(records)
-        _ = sessions[index].attention.update(records: records, isSelected: sessions[index].id == selectedID)
-        rebuildTabs()
+        statusChanged(at: index, program: records)
     }
 
     public func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}

@@ -526,6 +526,10 @@ static NSDictionary* ContextDocument(OakDocument* document)
 		self.terminalPanelController.contextEnvironmentProvider = ^(NSUUID* session){
             return [EditorContextService.sharedService environmentForSession:session provider:^EditorContextSnapshot*(NSString* method, NSDictionary* arguments){
                 return [terminalOwner editorContextForMethod:method arguments:arguments];
+            } input:^(NSString* key, NSString* text){
+                [terminalOwner.terminalPanelController queueAgentPrompt:text key:key session:session];
+            } status:^(NSString* state, NSString* kind){
+                [terminalOwner.terminalPanelController reportAgentState:state kind:kind session:session];
             }];
         };
         self.terminalPanelController.contextSessionClosed = ^(NSUUID* session){

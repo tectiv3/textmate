@@ -85,8 +85,7 @@ int main(int argc, char const* argv[]) {
                                @"TM_CONTEXT_SESSION": @"{env:TM_CONTEXT_SESSION}",
                                @"TM_CONTEXT_TOKEN": @"{env:TM_CONTEXT_TOKEN}",
                                @"TM_A2A_PROJECT": @"{env:TM_A2A_PROJECT}",
-                               @"TM_A2A_AUTOMATIC": @"{env:TM_A2A_AUTOMATIC}",
-                               @"TM_CODEX_COMMAND": @"{env:TM_CODEX_COMMAND}" } };
+                               @"TM_A2A_AUTOMATIC": @"{env:TM_A2A_AUTOMATIC}" } };
         configuration[@"mcp"] = servers;
         NSData* data = [NSJSONSerialization dataWithJSONObject:configuration options:NSJSONWritingWithoutEscapingSlashes error:nil];
         NSString* encoded = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];

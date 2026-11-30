@@ -1,9 +1,9 @@
 # A2A reviews between TextMate terminal tabs
 
-TextMate routes fixed diff reviews between agents. Automatic reviews run in
-independent background workers. Manual reviews run in the receiving terminal
-conversation with its existing tool permissions. Use embedded terminal tabs
-running agent launchers such as `tm-codex` or `tm-claude`.
+TextMate routes fixed diff reviews between agents in embedded terminal tabs.
+Every review is done by an agent you can see: one running in another
+terminal tab, launched with `tm-codex`, `tm-claude`, or another launcher.
+TextMate never starts a hidden reviewer.
 
 ## Automatic reviews
 
@@ -15,39 +15,77 @@ Git directory. Unrelated projects have separate reviewer lists. Moving a
 terminal to another window preserves its registration. Launch a new agent
 from the new project directory when switching projects.
 
+To have reviews, open at least two terminal tabs for the project, each
+running an agent: one to do the work and one to review it. They can be
+different agents, for example Claude Code reviewed by Codex.
+
 The MCP server supplies standing instructions to request independent review
 before reporting a coding task complete, address actionable findings, and
-re-review relevant fixes. The agent sends
-a fixed diff, source worktree, and base revision to `a2a_send_review`, omitting
-`cardUrl`. Supply a stable `messageId` for retries of the exact same diff.
-The tool selects a reviewer automatically and waits for findings. It prefers
-a different live session in the same repository. With only one session,
-that session's independent background reviewer handles the request.
-`a2a_list_reviewers` shows the connected reviewers and their launch directories.
+re-review relevant fixes. The agent sends a fixed diff, source worktree, and
+base revision to `a2a_send_review`, omitting `cardUrl`. Supply a stable
+`messageId` for retries of the exact same diff. The tool sends the request
+to the agent in another terminal tab for the same project, the one with the
+fewest reviews in progress, and waits up to eleven minutes for its findings.
+An agent never reviews its own requests, and an agent that is itself waiting
+for a review is not chosen: it cannot take a prompt until its own review is
+answered, so two agents asking each other would both wait until the timeout.
+With no other agent for the project, the request fails with
+`reviewer_unavailable`. When every other agent is waiting for a review, it
+fails with `reviewer_busy`, telling the requesting agent to use `a2a_claim`
+to answer any review waiting for it first.
 
-Automatic pickup uses a fresh background **Codex CLI** conversation for each
-review, even when the requesting terminal runs another agent. It uses the
-existing Codex installation and sign-in, a read-only sandbox, and a ten-minute
-execution limit. It receives the fixed review request and reads source from
-the sender's registered worktree. Editor credentials are removed from its
-environment. It publishes findings through the owning MCP helper without
-interrupting the terminal conversation. These reviews consume the configured
-Codex model's usage. Install/sign in to Codex first, or set `TM_CODEX_COMMAND`
-to its executable before launching the terminal agent. The bundled ChatGPT
-CLI is also detected. Other providers can submit requests without a Codex
-installation if another registered session has a working Codex reviewer.
+TextMate announces the request by typing a line into the reviewing agent's
+terminal:
+
+> TextMate: review request `<task-id>` is waiting. Use a2a_claim to take it,
+> review the diff independently, and answer with a2a_reply.
+
+The line is typed only when it cannot disturb you or the agent:
+
+- The agent reports, through the terminal status protocol (OSC 7501; see
+  [Embedded terminal](embedded-terminal.md)), that it is idle or finished, not
+  working and not waiting for an approval or answer.
+- You have no unsent input in that tab. Anything you type or paste counts as
+  a draft until you press Return, which sends it (or runs the shell command,
+  such as `tm-codex` itself). Keys you press while the agent waits for an
+  approval or answer go to that question, so they neither start nor end a
+  draft. If you delete a draft instead of sending it, the request waits for
+  your next Return.
+
+Until then the request waits, and the tab shows a dot whose tooltip says a
+review request is waiting. An agent that does not report its status is never
+typed into: ask it yourself to use `a2a_claim`.
+
+Codex emits no OSC 7501, so `tm-codex` gives it hooks that report its state
+instead: `SessionStart` and `Interrupt` report idle, `UserPromptSubmit` and
+`PostToolUse` working, `PermissionRequest` waiting for approval, `Stop`
+finished, and `SessionEnd` clears the state. Each runs
+`"$TM_MCP_SERVER" --report-status <state>`, which tells TextMate over the
+terminal's editor connection; the tab then shows Codex's state like any
+other agent's. Codex runs a hook only once you have trusted it: on the first
+launch it warns that hooks need review, so open `/hooks` and trust the seven
+TextMate hooks. Their text never changes, so this is needed once, not after
+each TextMate update. Until then Codex is never typed into. The hooks are
+left out when `TM_A2A_AUTOMATIC=0`. A
+request that is claimed, canceled, or fails before it is typed is withdrawn.
+The line goes to the program as one bracketed paste followed by Return.
+
+The reviewing agent claims the task, reviews the diff in that tab with its
+existing tool permissions, and replies. You see the review as it happens.
+A retry with the same `messageId` is not announced again.
+`a2a_list_reviewers` shows the connected reviewers and their launch
+directories; `ownSession` marks the requesting terminal.
 
 Agent hosts decide how to apply MCP instructions and existing tool permissions.
 Automatic review requests depend on the agent following those instructions.
 Failed or unavailable reviews are returned explicitly and must be reported as
-such. A sender can cancel a queued or running review with `a2a_cancel_task`;
-the worker stops the process after observing cancellation. Closing the MCP
-connection stops its worker. Old registrations retire when their processes or
+such. A sender can cancel a queued or running review with `a2a_cancel_task`.
+Closing the reviewing agent's terminal fails its outstanding reviews. Old registrations retire when their processes or
 terminals close; reconnecting registers again with fresh addresses.
 
 Set `TM_A2A_AUTOMATIC=0` when launching an agent to disable automatic
-registration, background pickup, and the standing review instructions for that
-session. For example, `TM_A2A_AUTOMATIC=0 tm-codex` retains the manual workflow
+registration and the standing review instructions for that session; it then
+neither requests nor receives automatic reviews. For example, `TM_A2A_AUTOMATIC=0 tm-codex` retains the manual workflow
 below. Explicit card URLs continue to use asynchronous submission.
 
 ## Try the round-trip

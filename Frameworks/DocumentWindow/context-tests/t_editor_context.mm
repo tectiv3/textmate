@@ -223,6 +223,34 @@ void test_editor_context_a2a_reviewer_process_exit ()
     dispatch_sync(dispatch_get_main_queue(), ^{ [EditorContextService.sharedService revokeSession:session]; });
 }
 
+void test_editor_context_agent_status_reaches_its_own_session ()
+{
+    NSUUID* first = NSUUID.UUID, *second = NSUUID.UUID;
+    NSMutableArray* reports = [NSMutableArray array];
+    __block NSDictionary* environment;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        EditorContextProvider provider = ^EditorContextSnapshot*(NSString*, NSDictionary*) { return [EditorContextSnapshot response:@{ @"windowId": @"w" }]; };
+        for(NSUUID* session in @[first, second]) {
+            NSDictionary* registered = [EditorContextService.sharedService environmentForSession:session provider:provider input:nil status:^(NSString* state, NSString* kind){
+                [reports addObject:@[session.UUIDString, state, kind ?: @""]];
+            }];
+            if(session == first) environment = registered;
+        }
+    });
+    OAK_ASSERT([context_test_query(environment, @"report_agent_status", @{ @"state": @"blocked", @"kind": @"permission" })[@"reported"] boolValue]);
+    OAK_ASSERT([context_test_query(environment, @"report_agent_status", @{ @"state": @"done" })[@"reported"] boolValue]);
+    OAK_ASSERT([context_test_query(environment, @"report_agent_status", @{ @"state": @"done", @"kind": @"permission" })[@"code"] isEqual:@"invalid_arguments"]);
+    OAK_ASSERT([context_test_query(environment, @"report_agent_status", @{ @"state": @"sleeping" })[@"code"] isEqual:@"invalid_arguments"]);
+    __block NSArray* seen;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        seen = [reports copy];
+        [EditorContextService.sharedService revokeSession:first];
+        [EditorContextService.sharedService revokeSession:second];
+    });
+    NSArray* expected = @[@[first.UUIDString, @"blocked", @"permission"], @[first.UUIDString, @"done", @""]];
+    OAK_ASSERT([seen isEqual:expected]); // nothing reached the other session
+}
+
 void test_editor_context_session_routing_and_revocation ()
 {
     @autoreleasepool {

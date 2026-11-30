@@ -32,8 +32,7 @@ int main(int argc, char const* argv[]) {
                 @"TM_CONTEXT_SESSION": @"${TM_CONTEXT_SESSION}",
                 @"TM_CONTEXT_TOKEN": @"${TM_CONTEXT_TOKEN}",
                 @"TM_A2A_PROJECT": @"${TM_A2A_PROJECT}",
-                @"TM_A2A_AUTOMATIC": @"${TM_A2A_AUTOMATIC}",
-                @"TM_CODEX_COMMAND": @"${TM_CODEX_COMMAND}" } } } };
+                @"TM_A2A_AUTOMATIC": @"${TM_A2A_AUTOMATIC}" } } } };
         NSData* data = [NSJSONSerialization dataWithJSONObject:configuration options:NSJSONWritingWithoutEscapingSlashes error:nil];
         NSString* encoded = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         // --additional-mcp-config takes exactly one value and is accepted before

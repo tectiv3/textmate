@@ -8,8 +8,6 @@ inline void prepareReviewEnvironment() {
     NSString* directory = NSFileManager.defaultManager.currentDirectoryPath;
     setenv("TM_A2A_PROJECT", directory.fileSystemRepresentation, 1);
     if(!getenv("TM_A2A_AUTOMATIC")) setenv("TM_A2A_AUTOMATIC", "1", 1);
-    // Define optional values so hosts that expand ${VAR} can always resolve them.
-    if(!getenv("TM_CODEX_COMMAND")) setenv("TM_CODEX_COMMAND", "", 1);
 }
 inline NSString* executable(NSString* path) {
     BOOL directory = NO;

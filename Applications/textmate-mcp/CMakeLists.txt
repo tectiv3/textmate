@@ -18,7 +18,7 @@ add_custom_command(TARGET tm-pi POST_BUILD
 if(BUILD_TESTING)
   add_executable(textmate-review-automation tests/review_automation.mm)
   target_link_libraries(textmate-review-automation PRIVATE "-framework Foundation")
-  foreach(scenario success failure cancel shutdown unavailable redeliver session-gone)
+  foreach(scenario success cancel shutdown)
     add_test(NAME textmate-review-${scenario} COMMAND textmate-review-automation ${scenario})
     set_tests_properties(textmate-review-${scenario} PROPERTIES TIMEOUT 20)
   endforeach()

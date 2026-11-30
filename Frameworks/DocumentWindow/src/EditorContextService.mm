@@ -165,11 +165,17 @@
     _socketPath = nil;
 }
 - (NSDictionary*)environmentForSession:(NSUUID*)session provider:(EditorContextProvider)provider {
+    return [self environmentForSession:session provider:provider input:nil status:nil];
+}
+- (NSDictionary*)environmentForSession:(NSUUID*)session provider:(EditorContextProvider)provider input:(void (^)(NSString*, NSString*))input status:(void (^)(NSString*, NSString*))status {
     NSAssert(NSThread.isMainThread, @"Register editor context on the main thread");
     if(!_socketPath || !provider) return @{};
     NSString* key = session.UUIDString;
     NSString* token = _registrations[key][@"token"] ?: [NSUUID.UUID.UUIDString stringByAppendingString:NSUUID.UUID.UUIDString];
-    _registrations[key] = @{ @"token": token, @"provider": [provider copy] };
+    NSMutableDictionary* entry = [@{ @"token": token, @"provider": [provider copy] } mutableCopy];
+    if(input) entry[@"input"] = [input copy];
+    if(status) entry[@"status"] = [status copy];
+    _registrations[key] = entry;
     return @{ @"TM_CONTEXT_SOCKET": _socketPath, @"TM_CONTEXT_SESSION": key, @"TM_CONTEXT_TOKEN": token };
 }
 - (void)revokeSession:(NSUUID*)session {
@@ -192,10 +198,29 @@
     NSDictionary* entry = _registrations[session];
     if(!entry || ![entry[@"token"] isEqual:token]) return [EditorContextSnapshot response:editor_context::failure(@"This terminal session has closed or its credentials are invalid.", @"session_unavailable")];
     EditorContextProvider provider = entry[@"provider"];
+    if([method isEqual:editor_context::report_agent_status]) {
+        if(NSString* invalid = editor_context::validate_arguments(method, arguments))
+            return [EditorContextSnapshot response:editor_context::failure(invalid, @"invalid_arguments")];
+        if(void (^status)(NSString*, NSString*) = entry[@"status"]) status(arguments[@"state"], arguments[@"kind"]);
+        return [EditorContextSnapshot response:@{ @"reported": @YES }];
+    }
     if(editor_context::is_a2a_tool(method)) {
         // A2A state follows the terminal registration across window moves.
         // Claim and opt-in read the window from the current provider.
-        if(!_a2a) _a2a = [[TerminalA2A alloc] initWithDirectory:_socketDirectory];
+        if(!_a2a) {
+            _a2a = [[TerminalA2A alloc] initWithDirectory:_socketDirectory];
+            __weak EditorContextService* weakSelf = self;
+            _a2a.terminalInput = ^(NSString* session, NSString* key, NSString* text){
+                void (^input)(NSString*, NSString*) = weakSelf.registrations[session][@"input"];
+                if(input) input(key, text);
+            };
+            // A crashed agent sends no SessionEnd; its MCP connection ending is the sure sign
+            // that it no longer runs, so its last reported state must not linger.
+            _a2a.sessionEnded = ^(NSString* session){
+                void (^status)(NSString*, NSString*) = weakSelf.registrations[session][@"status"];
+                if(status) status(@"clear", nil);
+            };
+        }
         return [EditorContextSnapshot response:[_a2a perform:method arguments:arguments session:session peer:peer provider:provider]];
     }
     EditorContextSnapshot* snapshot = provider(method, arguments);
