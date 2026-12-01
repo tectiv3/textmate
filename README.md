@@ -1,6 +1,6 @@
 # TextMate
 
-A experimental fork of tectiv3/textmate, where I'm making large changes to make it work as an AI harness and VSC replacement for me.
+A experimental fork of tectiv3/textmate, where I'm making large changes to make it work as a simple AI harness and VSC replacement.
 
 Added features:
 - Terminal panel, with multiple tabs.
