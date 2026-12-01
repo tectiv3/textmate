@@ -642,7 +642,9 @@ static NSAttributedString* HoverText (NSDictionary* hover, NSFont* codeFont)
 	std::vector<long> _hunkRows;
 	std::vector<compare::diff_hunk_t> _hunks;
 	BOOL _shownDarkAppearance;
-	NSData* _data[2];
+	NSData* _data[2];  // shown and compared: the saved bytes with any copied changes
+	NSData* _saved[2]; // as read from disk, or last saved
+	NSString* _filePaths[2]; // where each side's file is, or would be created: kept when the entry leaves the tree
 	CompareChangeStrip* _strip;
 	NSUInteger _generation;
 	BOOL _synchronizing;
@@ -1266,6 +1268,8 @@ static CGFloat const kFindBarHeight = 34;
 	_hunkRows.clear();
 	_hunks.clear();
 	_data[0] = _data[1] = nil;
+	_saved[0] = _saved[1] = nil;
+	_filePaths[0] = _filePaths[1] = nil;
 	_currentChange = -1;
 	_strip.needsDisplay = YES;
 	for(size_t i = 0; i < 2; ++i)
@@ -1323,13 +1327,29 @@ static CGFloat const kFindBarHeight = 34;
 
 - (void)showNode:(CompareNode*)node keepingChange:(BOOL)keep
 {
+	// Unsaved copies stay until saved or discarded: a newer comparison only
+	// takes the new entry.
+	if(self.edited && node)
+		return [self updateNode:node];
+	[self loadNode:node keepingChange:keep fromDisk:YES];
+}
+
+- (void)loadNode:(CompareNode*)node keepingChange:(BOOL)keep fromDisk:(BOOL)fromDisk
+{
 	_node = node;
+	for(size_t i = 0; i < 2; ++i)
+	{
+		if(NSString* path = [node pathOnLeft:i == 0]) // nil once the entry's tree is gone
+			_filePaths[i] = path;
+	}
 	[self updateSideHeaders];
 	[self hideHover];
 	NSInteger keptChange = keep ? _currentChange : -1;
 	_pathLabel.stringValue  = node.relativePath ?: @"";
 	_statusLabel.stringValue = @"";
-	if(NSString* message = MessageForNode(node))
+	// What is on disk now decides only a load from disk: unsaved copies are
+	// compared as they are, even if the entry has since become a folder.
+	if(NSString* message = fromDisk ? MessageForNode(node) : nil)
 	{
 		[self showMessage:message];
 		return;
@@ -1338,8 +1358,10 @@ static CGFloat const kFindBarHeight = 34;
 	NSUInteger generation = ++_generation;
 	_loading = YES;
 	_statusLabel.stringValue = @"Loading…";
-	NSString* left  = node.leftKind  == CompareKindFile ? node.leftPath  : nil;
-	NSString* right = node.rightKind == CompareKindFile ? node.rightPath : nil;
+	NSString* left  = fromDisk ? (node.leftKind  == CompareKindFile ? node.leftPath  : nil) : _filePaths[0]; // in memory: for highlighting only
+	NSString* right = fromDisk ? (node.rightKind == CompareKindFile ? node.rightPath : nil) : _filePaths[1];
+	NSData* leftData  = fromDisk ? nil : _data[0];
+	NSData* rightData = fromDisk ? nil : _data[1];
 	BOOL darkAppearance = self.darkAppearance;
 	_shownDarkAppearance = darkAppearance;
 	auto progress = std::make_shared<load_progress_t>();
@@ -1350,7 +1372,7 @@ static CGFloat const kFindBarHeight = 34;
 		[self showLoadingTitled:[NSString stringWithFormat:@"Opening “%@”…", node.name.length ? node.name : (left ?: right).lastPathComponent] progress:progress];
 	}
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		compare::text_diff_t diff = compare::diff_files(left, right);
+		compare::text_diff_t diff = fromDisk ? compare::diff_files(left, right) : compare::diff_data(leftData, rightData);
 		// A side without the file still gets the other file's theme and font.
 		compare::side_syntax_t syntax[2];
 		if(!diff.problem)
@@ -1368,6 +1390,13 @@ static CGFloat const kFindBarHeight = 34;
 			if(generation != _generation)
 				return;
 			[self showPrepared:*prepared change:keptChange];
+			if(fromDisk && !_message)
+			{
+				_saved[0] = _data[0];
+				_saved[1] = _data[1];
+			}
+			if(_editedHandler)
+				_editedHandler(self);
 		});
 	});
 }
@@ -1386,7 +1415,7 @@ static CGFloat const kFindBarHeight = 34;
 {
 	[super viewDidChangeEffectiveAppearance];
 	if(_node && !_message && self.darkAppearance != _shownDarkAppearance)
-		[self showNode:_node keepingChange:YES];
+		[self loadNode:_node keepingChange:YES fromDisk:!self.edited];
 }
 
 - (void)showPrepared:(prepared_diff_t const&)prepared change:(NSInteger)keptChange
@@ -1503,9 +1532,64 @@ static CGFloat const kFindBarHeight = 34;
 
 - (NSData*)contentsWithChange:(NSInteger)change toRight:(BOOL)toRight
 {
-	if(change < 0 || change >= (NSInteger)_hunks.size() || !_data[0] || !_data[1])
-		return nil;
+	if(_loading || change < 0 || change >= (NSInteger)_hunks.size() || !_data[0] || !_data[1])
+		return nil; // while loading, the changes do not match the contents yet
 	return compare::apply_hunk(_data[0], _data[1], _hunks[change], toRight);
+}
+
+// ===================
+// = Unsaved copies =
+// ===================
+
+- (BOOL)isEditedOnLeft:(BOOL)left
+{
+	size_t i = left ? 0 : 1;
+	return _data[i] && _saved[i] && ![_data[i] isEqualToData:_saved[i]];
+}
+
+- (BOOL)isEdited
+{
+	return [self isEditedOnLeft:YES] || [self isEditedOnLeft:NO];
+}
+
+- (NSString*)filePathOnLeft:(BOOL)left
+{
+	return _filePaths[left ? 0 : 1];
+}
+
+- (NSData*)savedDataOnLeft:(BOOL)left
+{
+	return _saved[left ? 0 : 1];
+}
+
+- (void)setContents:(NSData*)data onLeft:(BOOL)left
+{
+	if(!_node || !data)
+		return;
+	_data[left ? 0 : 1] = data;
+	[self loadNode:_node keepingChange:YES fromDisk:NO];
+	if(_editedHandler)
+		_editedHandler(self);
+}
+
+- (void)markSaved
+{
+	_saved[0] = _data[0];
+	_saved[1] = _data[1];
+	if(_editedHandler)
+		_editedHandler(self);
+}
+
+- (void)discardEdits
+{
+	if(!self.edited)
+		return;
+	_data[0] = _saved[0];
+	_data[1] = _saved[1];
+	if(_node)
+		[self loadNode:_node keepingChange:YES fromDisk:YES];
+	if(_editedHandler)
+		_editedHandler(self);
 }
 
 // ==============
@@ -1577,7 +1661,7 @@ static CGFloat const kFindBarHeight = 34;
 - (BOOL)validateMenuItem:(NSMenuItem*)item
 {
 	if(item.action == @selector(goToDefinition:) || item.action == @selector(showHoverInfo:))
-		return !_loading && !_message && _language[self.focusedSide].available;
+		return !_message && [self canAskLanguageServerOnSide:self.focusedSide];
 	if(item.action == @selector(nextChange:))
 		return _currentChange + 1 < self.changeCount;
 	if(item.action == @selector(previousChange:))
@@ -1659,6 +1743,37 @@ static CGFloat const kFindBarHeight = 34;
 	return YES;
 }
 
+// Where a line of the file on disk is in the text shown: copied changes
+// above it move it. A line the copies replaced maps to the line now in its
+// place, at its start. The server reports positions in the file as it is on
+// disk now, which may be newer than what this tab read: map from that.
+- (NSUInteger)shownLine:(NSUInteger)line character:(NSUInteger*)character onSide:(size_t)side
+{
+	if(![self isEditedOnLeft:side == 0])
+		return line;
+	NSData* onDisk = _filePaths[side] ? [NSData dataWithContentsOfFile:_filePaths[side]] : nil;
+	compare::text_diff_t diff = compare::diff_data(onDisk ?: _saved[side], _data[side]);
+	if(diff.problem)
+		return line;
+	BOOL replaced = NO;
+	for(auto const& row : diff.rows)
+	{
+		if(row.left == (long)line && row.kind == compare::row_kind::same)
+			return row.right;
+		if(row.left == (long)line)
+			replaced = YES;
+		if(replaced && row.right >= 0)
+		{
+			*character = 0;
+			return row.right;
+		}
+	}
+	*character = 0;
+	return diff.right_lines.count ? diff.right_lines.count - 1 : 0;
+}
+
+// `line` and `character` are in the file as read from disk, as a language
+// server reports them.
 - (void)revealLine:(NSUInteger)line character:(NSUInteger)character onLeft:(BOOL)left
 {
 	if(_loading)
@@ -1670,6 +1785,7 @@ static CGFloat const kFindBarHeight = 34;
 	std::shared_ptr<side_rows_t> const rows = _rulers[side].rows;
 	if(!rows || rows->starts.empty())
 		return;
+	line = [self shownLine:line character:&character onSide:side];
 	// Lines go up down the rows, with gaps (-1) between them.
 	auto found = std::find(rows->lines.begin(), rows->lines.end(), (long)line);
 	if(found == rows->lines.end())
@@ -1688,10 +1804,17 @@ static CGFloat const kFindBarHeight = 34;
 		[textView showFindIndicatorForRange:word];
 }
 
+// The server has the file as it is on disk: with unsaved copies, its lines
+// and columns no longer match the text shown, so it is not asked until saved.
+- (BOOL)canAskLanguageServerOnSide:(size_t)side
+{
+	return !_loading && _language[side].available && ![self isEditedOnLeft:side == 0];
+}
+
 - (BOOL)commandClickedIndex:(NSUInteger)index onLeft:(BOOL)left
 {
 	size_t side = left ? 0 : 1;
-	if(!_language[side].available)
+	if(![self canAskLanguageServerOnSide:side])
 		return NO;
 	[self.window makeFirstResponder:_textViews[side]];
 	_textViews[side].selectedRange = NSMakeRange(index, 0);
@@ -1710,13 +1833,13 @@ static CGFloat const kFindBarHeight = 34;
 	size_t side = left ? 0 : 1;
 	CompareLanguageService* service = _language[side];
 	NSUInteger line, character;
-	if(_loading || !service.available || ![self position:index onSide:side line:&line character:&character])
+	if(![self canAskLanguageServerOnSide:side] || ![self position:index onSide:side line:&line character:&character])
 		return NSBeep();
 
 	__weak CompareDiffView* weakSelf = self;
 	[service definitionAtLine:line character:character completion:^(NSArray<NSDictionary*>* locations){
 		CompareDiffView* strongSelf = weakSelf;
-		if(!strongSelf || strongSelf->_language[side] != service) // another file, or sides swapped, since
+		if(!strongSelf || strongSelf->_language[side] != service || [strongSelf isEditedOnLeft:left]) // another file, sides swapped, or edited since
 			return;
 		NSDictionary* location = CompareBestDefinition(locations, service.path, line);
 		NSString* path = location ? [NSURL URLWithString:location[@"uri"]].path : nil;
@@ -1743,7 +1866,7 @@ static CGFloat const kFindBarHeight = 34;
 	size_t side = left ? 0 : 1;
 	CompareLanguageService* service = _language[side];
 	NSUInteger line, character;
-	if(_loading || !service.available || ![self position:index onSide:side line:&line character:&character])
+	if(![self canAskLanguageServerOnSide:side] || ![self position:index onSide:side line:&line character:&character])
 		return NSBeep();
 
 	// `index` is into the text shown now: a reload (same file, same service)
@@ -1753,7 +1876,7 @@ static CGFloat const kFindBarHeight = 34;
 	[service hoverAtLine:line character:character completion:^(NSDictionary* hover){
 		CompareDiffView* strongSelf = weakSelf;
 		if(!strongSelf || strongSelf->_language[side] != service || strongSelf->_generation != generation)
-			return;
+			return; // also when edited since: copying a change loads again
 		NSTextView* textView = strongSelf->_textViews[side];
 		NSFont* font = index < textView.textStorage.length ? [textView.textStorage attribute:NSFontAttributeName atIndex:index effectiveRange:nullptr] : nil;
 		NSAttributedString* text = HoverText(hover, font ?: DefaultFont());

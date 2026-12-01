@@ -81,6 +81,16 @@ static BOOL IsDirectory (NSString* path)
 	[_controllers makeObjectsPerformSelector:@selector(saveState)];
 }
 
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+	for(CompareWindowController* controller in [_controllers copy])
+	{
+		if(!controller.resolveUnsavedChanges)
+			return NSTerminateCancel;
+	}
+	return NSTerminateNow;
+}
+
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender
 {
 	return YES;
@@ -189,6 +199,7 @@ static BOOL IsDirectory (NSString* path)
 	[file.submenu addItemWithTitle:@"Edit in TextMate" action:@selector(editInTextMate:) keyEquivalent:@"e"];
 	[file.submenu addItemWithTitle:@"Compare Again" action:@selector(refresh:) keyEquivalent:@"r"];
 	[file.submenu addItem:NSMenuItem.separatorItem];
+	[file.submenu addItemWithTitle:@"Save" action:@selector(saveDocument:) keyEquivalent:@"s"];
 	[file.submenu addItemWithTitle:@"Close Tab" action:@selector(closeTab:) keyEquivalent:@"w"];
 	[file.submenu addItem:NSMenuItem.separatorItem];
 	[file.submenu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"]; // as Compare → Quit Compare

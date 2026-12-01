@@ -331,6 +331,10 @@ static BOOL ConfirmsChanges = YES;
 + (BOOL)confirmsChanges                 { return ConfirmsChanges; }
 + (void)setConfirmsChanges:(BOOL)flag   { ConfirmsChanges = flag; }
 
+static NSInteger (^AlertHandler)(NSString*, NSArray<NSString*>*) = nil;
++ (NSInteger (^)(NSString*, NSArray<NSString*>*))alertHandler { return AlertHandler; }
++ (void)setAlertHandler:(NSInteger (^)(NSString*, NSArray<NSString*>*))handler { AlertHandler = [handler copy]; }
+
 static void (^EditHandler)(NSArray<NSURL*>*) = nil;
 + (void (^)(NSArray<NSURL*>*))editHandler       { return EditHandler; }
 + (void)setEditHandler:(void (^)(NSArray<NSURL*>*))handler { EditHandler = [handler copy]; }
@@ -517,6 +521,8 @@ static NSURL* TextMateApplicationURL ()
 // again, as every entry's left and right change places.
 - (IBAction)swapSides:(id)sender
 {
+	if(![self resolveUnsavedChanges]) // copies would land on the other side
+		return;
 	[self saveState]; // under the old order's key
 	NSString* left = _rightPath;
 	_rightPath = _leftPath;
@@ -1555,6 +1561,9 @@ static NSURL* TextMateApplicationURL ()
 	tab.diffView.changeHandler = ^(CompareDiffView* view, NSInteger change, BOOL toRight){
 		[weakSelf copyChange:change inView:view toRight:toRight];
 	};
+	tab.diffView.editedHandler = ^(CompareDiffView* view){
+		[weakSelf updateEditedState];
+	};
 	tab.diffView.definitionHandler = ^(CompareDiffView* view, NSString* path, NSUInteger line, NSUInteger character, BOOL left){
 		[weakSelf showDefinitionAtPath:path line:line character:character left:left];
 	};
@@ -1583,7 +1592,8 @@ static NSURL* TextMateApplicationURL ()
 		}
 		if(tab.node)
 				[tab.diffView showNode:tab.node keepingChange:YES];
-		else	[tab.diffView showMessage:@"This file is no longer in either folder."];
+		else if(!tab.diffView.edited) // unsaved copies stay, with the entry they were made on, until saved or discarded
+			[tab.diffView showMessage:@"This file is no longer in either folder."];
 	}
 	[_tabBar reloadData];
 }
@@ -1615,6 +1625,9 @@ static NSURL* TextMateApplicationURL ()
 {
 	if(index == 0 || index >= _tabs.count) // the tree tab stays
 		return;
+	if(![self resolveUnsavedChangesInTabs:@[ _tabs[index] ]])
+		return;
+	[self.window.undoManager removeAllActionsWithTarget:_tabs[index].diffView];
 	[_tabs removeObjectAtIndex:index];
 	NSUInteger selected = _selectedTab;
 	if(selected == index)
@@ -1736,6 +1749,8 @@ static BOOL SetNotComparedError (NSString** error)
 
 - (IBAction)editInTextMate:(id)sender
 {
+	if(self.selectedDiffView.edited && [self ask:@"TextMate opens the file on disk." informative:@"The changes copied here and not yet saved are not in it. Save first to edit them in TextMate." buttons:@[ @"Open", @"Cancel" ]] != 0)
+		return;
 	[self openInTextMate:self.editURLs];
 }
 
@@ -1787,6 +1802,21 @@ static BOOL SetNotComparedError (NSString** error)
 	[alert addButtonWithTitle:button];
 	[alert addButtonWithTitle:@"Cancel"];
 	return [alert runModal] == NSAlertFirstButtonReturn;
+}
+
+// The index of the button chosen; the first without alerts (tests).
+- (NSInteger)ask:(NSString*)message informative:(NSString*)informative buttons:(NSArray<NSString*>*)buttons
+{
+	if(AlertHandler)
+		return AlertHandler(message, buttons);
+	if(!ConfirmsChanges)
+		return 0;
+	NSAlert* alert = [NSAlert new];
+	alert.messageText     = message;
+	alert.informativeText = informative;
+	for(NSString* button in buttons)
+		[alert addButtonWithTitle:button];
+	return [alert runModal] - NSAlertFirstButtonReturn;
 }
 
 // Runs `block` with a fresh change set, registers its undo (whose redo runs
@@ -1870,19 +1900,11 @@ static BOOL SetNotComparedError (NSString** error)
 		[self revealRelativePath:selected select:YES];
 	[self updateSummary];
 
-	auto affects = ^BOOL(NSString* tabPath){
-		for(NSString* path in paths)
-		{
-			if(!path.length || [tabPath isEqualToString:path] || [tabPath hasPrefix:[path stringByAppendingString:@"/"]])
-				return YES;
-		}
-		return NO;
-	};
 	for(NSUInteger i = 1; i < _tabs.count; ++i)
 	{
 		CompareTab* tab = _tabs[i];
 		tab.node = [_root nodeAtRelativePath:tab.relativePath];
-		if(!affects(tab.relativePath))
+		if(!PathsAffect(paths, tab.relativePath))
 		{
 			if(tab.node && tab.diffView.node)
 				[tab.diffView updateNode:tab.node];
@@ -1890,7 +1912,8 @@ static BOOL SetNotComparedError (NSString** error)
 		}
 		if(tab.node)
 				[tab.diffView showNode:tab.node keepingChange:YES];
-		else	[tab.diffView showMessage:@"This file is no longer in either folder."];
+		else if(!tab.diffView.edited) // unsaved copies stay, with the entry they were made on, until saved or discarded
+			[tab.diffView showMessage:@"This file is no longer in either folder."];
 	}
 	[_tabBar reloadData];
 }
@@ -1923,6 +1946,9 @@ static BOOL SetNotComparedError (NSString** error)
 			return;
 	}
 
+	if(![self discardEditsAffectingRelativePaths:paths])
+		return;
+
 	// A redo runs this again, maybe after the sides were swapped: it copies
 	// into the same folder, whichever side that is now.
 	NSString* destination = toRight ? _rightPath : _leftPath;
@@ -1944,6 +1970,8 @@ static BOOL SetNotComparedError (NSString** error)
 
 - (void)trashEntriesAtRelativePaths:(NSArray<NSString*>*)paths onLeft:(BOOL)left
 {
+	if(![self discardEditsAffectingRelativePaths:paths])
+		return;
 	NSString* folder = left ? _leftPath : _rightPath; // as for copies: the same folder on redo
 	__weak CompareWindowController* weakSelf = self;
 	[self performChangesNamed:@"Move to Trash" affecting:paths using:^BOOL(CompareChangeSet* changes, NSString** error){
@@ -1961,32 +1989,181 @@ static BOOL SetNotComparedError (NSString** error)
 	}];
 }
 
+// A file tab copies a change on screen only; Save writes it.
 - (void)copyChange:(NSInteger)change inView:(CompareDiffView*)view toRight:(BOOL)toRight
 {
-	CompareNode* node = view.node;
+	_lastProblem = nil;
 	NSData* contents = [view contentsWithChange:change toRight:toRight];
-	if(!node || !contents)
-		return;
-	NSData* expectedDestination = [view comparedDataOnLeft:!toRight];
-	NSData* expectedSource      = [view comparedDataOnLeft:toRight];
-	NSString* destination = [node pathOnLeft:!toRight];
-	NSString* source      = [node pathOnLeft:toRight];
-	mode_t mode = CompareStampAtPath(source).mode ?: 0644;
-	NSString* relativePath = node.relativePath;
+	if(!view.node || !contents)
+		return NSBeep();
+	[self setContents:contents inView:view onLeft:!toRight named:toRight ? @"Copy Change to the Right" : @"Copy Change to the Left"];
+}
 
-	[self performChangesNamed:toRight ? @"Copy Change to the Right" : @"Copy Change to the Left" affecting:@[ relativePath ] using:^BOOL(CompareChangeSet* changes, NSString** error){
-		// Write only over exactly what was compared.
-		auto current = ^NSData*(NSString* path){
-			return CompareStampAtPath(path).exists ? [NSData dataWithContentsOfFile:path] : [NSData data];
-		};
-		if(![current(destination) isEqualToData:expectedDestination] || ![current(source) isEqualToData:expectedSource])
-		{
-			if(error)
-				*error = [NSString stringWithFormat:@"“%@” changed since it was compared. Compare again, then try once more.", relativePath];
-			return NO;
-		}
-		return [changes writeData:contents toPath:destination mode:mode error:error];
+// Undo and redo of an unsaved copy: the side's previous contents, in its tab.
+- (void)setContents:(NSData*)contents inView:(CompareDiffView*)view onLeft:(BOOL)left named:(NSString*)name
+{
+	NSData* before = [view comparedDataOnLeft:left];
+	NSUInteger index = [_tabs indexOfObjectPassingTest:^BOOL(CompareTab* tab, NSUInteger i, BOOL* stop){ return tab.diffView == view; }];
+	if(index != NSNotFound && index != _selectedTab)
+		[self selectTabAtIndex:index];
+	[view setContents:contents onLeft:left];
+	__weak CompareWindowController* weakSelf = self;
+	[self.window.undoManager registerUndoWithTarget:view handler:^(CompareDiffView* target){
+		[weakSelf setContents:before inView:target onLeft:left named:name];
 	}];
+	[self.window.undoManager setActionName:name];
+}
+
+- (void)updateEditedState
+{
+	BOOL edited = NO;
+	for(CompareTab* tab in _tabs)
+		edited |= tab.diffView.edited;
+	self.window.documentEdited = edited;
+	[_tabBar reloadData];
+}
+
+// One of `paths` is the entry or a folder above it ("" is the root).
+static BOOL PathsAffect (NSArray<NSString*>* paths, NSString* relativePath)
+{
+	for(NSString* path in paths)
+	{
+		if(!path.length || [relativePath isEqualToString:path] || [relativePath hasPrefix:[path stringByAppendingString:@"/"]])
+			return YES;
+	}
+	return NO;
+}
+
+static NSString* TabName (CompareTab* tab)
+{
+	return tab.diffView.node.name.length ? tab.diffView.node.name : tab.relativePath.lastPathComponent;
+}
+
+- (IBAction)saveDocument:(id)sender
+{
+	if(_selectedTab < _tabs.count)
+		[self saveTab:_tabs[_selectedTab]];
+}
+
+// Writes the tab's edited sides as one undoable change. Asks before
+// overwriting a file that changed on disk since it was read.
+- (BOOL)saveTab:(CompareTab*)tab
+{
+	CompareDiffView* view = tab.diffView;
+	CompareNode* node = view.node;
+	if(!view.edited || !node)
+		return YES;
+
+	NSMutableDictionary<NSString*, NSData*>* writes = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSString*, NSNumber*>* modes = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSString*, NSData*>* approved = [NSMutableDictionary dictionary]; // what may be overwritten
+	auto onDiskAtPath = ^NSData*(NSString* path){
+		return CompareStampAtPath(path).exists ? [NSData dataWithContentsOfFile:path] : [NSData data];
+	};
+	for(NSNumber* side in @[ @YES, @NO ])
+	{
+		BOOL left = side.boolValue;
+		if(![view isEditedOnLeft:left])
+			continue;
+		NSString* path = [view filePathOnLeft:left];
+		if(!path)
+			return [self presentProblem:@"The file’s location is no longer known."], NO;
+		NSData* onDisk = onDiskAtPath(path);
+		if(![onDisk isEqualToData:[view savedDataOnLeft:left]])
+		{
+			NSString* message = [NSString stringWithFormat:@"“%@” has changed on disk since it was compared.", path.lastPathComponent];
+			if([self ask:message informative:@"Do you want to overwrite it with the version shown here? The changes made on disk will be lost. You can undo the save." buttons:@[ @"Overwrite", @"Cancel" ]] != 0)
+				return NO;
+		}
+		approved[path] = onDisk;
+		writes[path]   = [view comparedDataOnLeft:left];
+		modes[path]  = @(CompareStampAtPath([view filePathOnLeft:!left]).mode ?: 0644); // for a new file; an existing one keeps its own
+	}
+
+	BOOL ok = [self performChangesNamed:@"Save" affecting:@[ node.relativePath ?: @"" ] using:^BOOL(CompareChangeSet* changes, NSString** error){
+		// A side checked before another side's question may have changed
+		// while it was open: write nothing over what was not approved.
+		for(NSString* path in writes)
+		{
+			if(![onDiskAtPath(path) isEqualToData:approved[path]])
+			{
+				if(error)
+					*error = [NSString stringWithFormat:@"“%@” changed on disk while saving. Nothing was saved; save again to see the question about it.", path.lastPathComponent];
+				return NO;
+			}
+		}
+		for(NSString* path in writes)
+		{
+			if(![changes writeData:writes[path] toPath:path mode:(mode_t)modes[path].unsignedShortValue error:error])
+				return NO;
+		}
+		return YES;
+	}];
+	if(ok)
+	{
+		// Undo now restores the files: the copies before the save are gone.
+		[self.window.undoManager removeAllActionsWithTarget:view];
+		[view markSaved];
+		[view showNode:tab.node ?: node keepingChange:YES]; // read what was written
+	}
+	return ok;
+}
+
+- (void)discardEditsInTab:(CompareTab*)tab
+{
+	[self.window.undoManager removeAllActionsWithTarget:tab.diffView];
+	[tab.diffView discardEdits];
+}
+
+// Save, Don't Save or Cancel for those of `tabs` with unsaved copies; NO
+// when cancelled or a save did not happen.
+- (BOOL)resolveUnsavedChangesInTabs:(NSArray<CompareTab*>*)tabs
+{
+	NSArray<CompareTab*>* edited = [tabs filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CompareTab* tab, NSDictionary*){ return tab.diffView.edited; }]];
+	if(!edited.count)
+		return YES;
+	NSString* message = edited.count == 1 ? [NSString stringWithFormat:@"Do you want to save the changes to “%@”?", TabName(edited.firstObject)] : [NSString stringWithFormat:@"Do you want to save the changes to %lu files?", edited.count];
+	NSInteger answer = [self ask:message informative:@"Changes copied in a file tab are only shown until you save them. If you don’t save, they are lost." buttons:@[ @"Save", @"Cancel", @"Don’t Save" ]];
+	if(answer == 1)
+		return NO;
+	for(CompareTab* tab in edited)
+	{
+		if(answer == 0 && ![self saveTab:tab])
+			return NO;
+		if(answer != 0)
+			[self discardEditsInTab:tab];
+	}
+	return YES;
+}
+
+- (BOOL)resolveUnsavedChanges
+{
+	return [self resolveUnsavedChangesInTabs:_tabs];
+}
+
+- (BOOL)windowShouldClose:(NSWindow*)sender
+{
+	return [self resolveUnsavedChanges];
+}
+
+// Before the Files tab writes over entries: unsaved copies of those files
+// would be lost, so ask first.
+- (BOOL)discardEditsAffectingRelativePaths:(NSArray<NSString*>*)paths
+{
+	NSMutableArray<CompareTab*>* edited = [NSMutableArray array];
+	for(CompareTab* tab in _tabs)
+	{
+		if(tab.diffView.edited && tab.relativePath && PathsAffect(paths, tab.relativePath))
+			[edited addObject:tab];
+	}
+	if(!edited.count)
+		return YES;
+	NSString* message = edited.count == 1 ? [NSString stringWithFormat:@"Discard the unsaved changes to “%@”?", TabName(edited.firstObject)] : [NSString stringWithFormat:@"Discard the unsaved changes to %lu files?", edited.count];
+	if([self ask:message informative:@"This replaces the file on disk, so the changes copied in its file tab and not yet saved are lost." buttons:@[ @"Discard and Continue", @"Cancel" ]] != 0)
+		return NO;
+	for(CompareTab* tab in edited)
+		[self discardEditsInTab:tab];
+	return YES;
 }
 
 - (IBAction)copyToRight:(id)sender { [self copySelectionToRight:YES]; }
@@ -2072,6 +2249,8 @@ static BOOL SetNotComparedError (NSString** error)
 		item.state = _includeIgnored ? NSControlStateValueOn : NSControlStateValueOff;
 	if(item.action == @selector(expandAllFolders:) || item.action == @selector(collapseAllFolders:))
 		return _root != nil;
+	if(item.action == @selector(saveDocument:))
+		return _selectedTab < _tabs.count && _tabs[_selectedTab].diffView.edited;
 	if(item.action == @selector(editInTextMate:))
 	{
 		// In a file tab, say which side opens.
@@ -2132,7 +2311,7 @@ static BOOL SetNotComparedError (NSString** error)
 
 - (BOOL)tabBarView:(OakTabBarView*)aTabBarView isEditedAtIndex:(NSUInteger)index
 {
-	return NO;
+	return _tabs[index].diffView.edited;
 }
 
 - (BOOL)tabBarView:(OakTabBarView*)aTabBarView isClosableAtIndex:(NSUInteger)index

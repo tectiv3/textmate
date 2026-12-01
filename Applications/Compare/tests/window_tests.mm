@@ -49,6 +49,7 @@
 - (BOOL)isShowingLoading;
 - (IBAction)findPreviousInComparison:(id)sender;
 - (void)updateLoadingProgress;
+- (BOOL)tabBarView:(id)tabBar isEditedAtIndex:(NSUInteger)index;
 @end
 
 static int Failures = 0;
@@ -644,34 +645,64 @@ static void TestTransfers (compare_fixture_t const& fixture)
 	[controller refresh:nil];
 	CHECK(WaitUntil(^{ return Loaded(controller); }));
 
-	// Copying single changes from a file tab.
+	// Copying single changes from a file tab: shown, not written, until saved.
 	CompareDiffView* diff = Show(controller, @"multi.txt");
+	NSString* multiLeft  = Contents(fixture.left, @"multi.txt");
+	NSString* multiRight = Contents(fixture.right, @"multi.txt");
 	CHECK(diff.changeCount == 2 && diff.currentChange == 0);
 	Snapshot(controller, @"changes");
 	CHECK([controller validateMenuItem:toRight]);
 	CHECK([toRight.title isEqualToString:@"Copy Change to the Right"]);
+	NSMenuItem* save = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(saveDocument:) keyEquivalent:@""];
+	CHECK(![controller validateMenuItem:save]);
 	[controller copyToRight:nil]; // line 3, left to right
 	CHECK(controller.lastProblem == nil);
-	CHECK([Contents(fixture.right, @"multi.txt") hasPrefix:@"line 1\nline 2\nline 3\nline 4\n"]);
-	CHECK([Contents(fixture.right, @"multi.txt") containsString:@"line 16 changed\n"]);
+	CHECK([Contents(fixture.right, @"multi.txt") isEqualToString:multiRight]); // nothing written
 	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
 	CHECK(diff.changeCount == 1 && diff.currentChange == 0);
+	CHECK([diff.rightTextView.string hasPrefix:@"line 1\nline 2\nline 3\nline 4\n"]);
+	CHECK(diff.edited && [diff isEditedOnLeft:NO] && ![diff isEditedOnLeft:YES]);
+	CHECK(controller.window.documentEdited && [controller validateMenuItem:save]);
+	CHECK([controller tabBarView:nil isEditedAtIndex:1] && ![controller tabBarView:nil isEditedAtIndex:0]);
+
+	// Undo and redo take back one unsaved copy at a time.
+	CHECK([undo.undoActionName isEqualToString:@"Copy Change to the Right"]);
+	[undo undo];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
+	CHECK(diff.changeCount == 2 && !diff.edited && !controller.window.documentEdited);
+	[undo redo];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
+	CHECK(diff.changeCount == 1 && diff.edited);
 
 	// The arrows between the sides: line 16, right to left.
 	diff.changeHandler(diff, 0, NO);
 	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
-	CHECK([Contents(fixture.left, @"multi.txt") containsString:@"line 16 changed\n"]);
+	CHECK([Contents(fixture.left, @"multi.txt") isEqualToString:multiLeft]);
 	CHECK(diff.changeCount == 0);
 	CHECK([diff.statusText isEqualToString:@"No differences"]);
 	[controller selectTabAtIndex:0];
-	CHECK(RowFor(left, @"multi.txt") == -1);
+	CHECK(RowFor(left, @"multi.txt") != -1); // the Files tab shows the files on disk
+	[controller selectTabAtIndex:1];
 
+	// Save writes both edited sides as one change; undo restores the files.
+	[controller saveDocument:nil];
+	CHECK(controller.lastProblem == nil);
+	CHECK([Contents(fixture.right, @"multi.txt") hasPrefix:@"line 1\nline 2\nline 3\nline 4\n"]);
+	CHECK([Contents(fixture.left, @"multi.txt") containsString:@"line 16 changed\n"]);
+	CHECK(!diff.edited && !controller.window.documentEdited);
+	CHECK([undo.undoActionName isEqualToString:@"Save"]);
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
+	CHECK(diff.changeCount == 0);
+	[controller selectTabAtIndex:0];
+	// A comparison the earlier writes started may finish after the save; the
+	// save's own file events compare again.
+	CHECK(WaitUntil(^{ return (BOOL)(Loaded(controller) && RowFor(left, @"multi.txt") == -1); }));
 	[undo undo];
-	[undo undo];
+	CHECK([Contents(fixture.left, @"multi.txt") isEqualToString:multiLeft] && [Contents(fixture.right, @"multi.txt") isEqualToString:multiRight]);
+	CHECK(![undo.undoActionName hasPrefix:@"Copy Change"]); // the copies ended with the save
 	[controller selectTabAtIndex:1];
 	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
 	CHECK(diff.changeCount == 2);
-	CHECK(![Contents(fixture.left, @"multi.txt") containsString:@"changed"]);
 
 	// The arrows between the trees: only where there is something to copy that way.
 	[controller selectTabAtIndex:0];
@@ -754,6 +785,9 @@ static void TestTransfers (compare_fixture_t const& fixture)
 		CHECK(onlyLeft.changeCount == 1);
 		[controller copyToRight:nil];
 		CHECK(controller.lastProblem == nil);
+		CHECK(!CompareStampAtPath([fixture.right stringByAppendingPathComponent:@"left-only.txt"]).exists);
+		CHECK(WaitUntil(^{ return (BOOL)!onlyLeft.loading; }));
+		[controller saveDocument:nil]; // creates the file
 		CHECK([Contents(fixture.right, @"left-only.txt") isEqualToString:@"untracked on the left\n"]);
 		[undo undo];
 		CHECK(!CompareStampAtPath([fixture.right stringByAppendingPathComponent:@"left-only.txt"]).exists);
@@ -761,11 +795,30 @@ static void TestTransfers (compare_fixture_t const& fixture)
 		[controller selectTabAtIndex:1];
 	}
 
-	// A file tab refuses to copy over a file edited since it was shown.
-	[[Contents(fixture.right, @"multi.txt") stringByAppendingString:@"appended\n"] writeToFile:[fixture.right stringByAppendingPathComponent:@"multi.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+	// A newer comparison keeps unsaved copies; saving over a file changed on
+	// disk since it was compared asks first.
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
 	[controller copyToRight:nil];
-	CHECK([controller.lastProblem containsString:@"changed since it was compared"]);
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && diff.edited);
+	[[Contents(fixture.right, @"multi.txt") stringByAppendingString:@"appended\n"] writeToFile:[fixture.right stringByAppendingPathComponent:@"multi.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+	[controller refresh:nil];
+	CHECK(WaitUntil(^{ return (BOOL)(Loaded(controller) && !diff.loading); }));
+	CHECK(diff.edited && ![diff.rightTextView.string hasSuffix:@"appended\n"]);
+	__block NSString* asked = nil;
+	__block NSString* answer = @"Cancel";
+	CompareWindowController.alertHandler = ^NSInteger(NSString* message, NSArray<NSString*>* buttons){
+		asked = message;
+		return [buttons indexOfObject:answer];
+	};
+	[controller saveDocument:nil];
+	CHECK([asked isEqualToString:@"“multi.txt” has changed on disk since it was compared."]);
+	CHECK([Contents(fixture.right, @"multi.txt") hasSuffix:@"appended\n"] && diff.edited);
+	answer = @"Overwrite";
+	[controller saveDocument:nil];
+	CHECK(![Contents(fixture.right, @"multi.txt") hasSuffix:@"appended\n"] && !diff.edited);
+	[undo undo];
 	CHECK([Contents(fixture.right, @"multi.txt") hasSuffix:@"appended\n"]);
+	CompareWindowController.alertHandler = nil;
 
 	SelectFilter(controller, 0);
 	[controller close];
@@ -1167,6 +1220,123 @@ static void TestEditInTextMate (compare_fixture_t const& fixture)
 	[controller close];
 }
 
+// Closing a tab or the window, Swap, and a copy in the Files tab ask before
+// unsaved copies are lost; nothing is written unless Save is chosen.
+static void TestUnsavedCopies (compare_fixture_t const& fixture)
+{
+	CompareWindowController* controller = Open(fixture, nil);
+	NSUndoManager* undo = controller.window.undoManager;
+	NSMutableArray<NSString*>* asked = [NSMutableArray array];
+	__block NSString* answer = @"Cancel";
+	CompareWindowController.alertHandler = ^NSInteger(NSString* message, NSArray<NSString*>* buttons){
+		[asked addObject:message];
+		return [buttons indexOfObject:answer];
+	};
+	NSString* original = Contents(fixture.right, @"multi.txt");
+	CompareDiffView* diff = Show(controller, @"multi.txt");
+	[controller copyToRight:nil];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && diff.edited);
+
+	// Closing the tab: Cancel keeps it, Don't Save drops the copy.
+	[controller closeTab:nil];
+	CHECK(asked.count == 1 && [asked.firstObject isEqualToString:@"Do you want to save the changes to “multi.txt”?"]);
+	CHECK(controller.tabCount == 2 && diff.edited);
+	answer = @"Don’t Save";
+	[controller closeTab:nil];
+	CHECK(controller.tabCount == 1 && !controller.window.documentEdited);
+	CHECK([Contents(fixture.right, @"multi.txt") isEqualToString:original]);
+	CHECK(![undo.undoActionName hasPrefix:@"Copy Change"]);
+
+	// Swap and closing the window ask; Cancel leaves everything as it was.
+	diff = Show(controller, @"multi.txt");
+	[controller copyToRight:nil];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && diff.edited);
+	answer = @"Cancel";
+	[asked removeAllObjects];
+	[controller swapSides:nil];
+	CHECK(asked.count == 1 && [controller.leftPath isEqualToString:fixture.left]);
+	CHECK(![controller windowShouldClose:controller.window]);
+	CHECK(asked.count == 2 && diff.edited);
+
+	// The Files tab asks before writing over a file with unsaved copies.
+	[controller selectTabAtIndex:0];
+	SelectRow([controller outlineViewForLeftSide:YES], @"multi.txt");
+	[asked removeAllObjects];
+	[controller copyToRight:nil];
+	CHECK(asked.count == 1 && [asked.firstObject isEqualToString:@"Discard the unsaved changes to “multi.txt”?"]);
+	CHECK(diff.edited && [Contents(fixture.right, @"multi.txt") isEqualToString:original]);
+
+	// Save from the window's question writes the copy.
+	answer = @"Save";
+	CHECK([controller windowShouldClose:controller.window]);
+	CHECK(![Contents(fixture.right, @"multi.txt") isEqualToString:original] && !diff.edited);
+	[undo undo];
+	CHECK([Contents(fixture.right, @"multi.txt") isEqualToString:original]);
+
+	// Both sides edited; while the right's overwrite question is open, the
+	// left (already checked) changes on disk: nothing is written.
+	[controller selectTabAtIndex:1];
+	CHECK(WaitUntil(^{ return (BOOL)(!diff.loading && diff.changeCount == 2); }));
+	NSString* originalLeft = Contents(fixture.left, @"multi.txt");
+	[controller copyToRight:nil];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }));
+	diff.changeHandler(diff, 0, NO);
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && [diff isEditedOnLeft:YES] && [diff isEditedOnLeft:NO]);
+	NSString* rightOnDisk = [original stringByAppendingString:@"appended\n"];
+	[rightOnDisk writeToFile:[fixture.right stringByAppendingPathComponent:@"multi.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+	NSString* leftOnDisk = [originalLeft stringByAppendingString:@"edited during the question\n"];
+	CompareWindowController.alertHandler = ^NSInteger(NSString* message, NSArray<NSString*>* buttons){
+		[leftOnDisk writeToFile:[fixture.left stringByAppendingPathComponent:@"multi.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+		return [buttons indexOfObject:@"Overwrite"];
+	};
+	[controller saveDocument:nil];
+	CHECK([controller.lastProblem containsString:@"changed on disk while saving"]);
+	CHECK([Contents(fixture.left, @"multi.txt") isEqualToString:leftOnDisk] && [Contents(fixture.right, @"multi.txt") isEqualToString:rightOnDisk]);
+	CHECK(diff.edited);
+	answer = @"Don’t Save";
+	CompareWindowController.alertHandler = ^NSInteger(NSString* message, NSArray<NSString*>* buttons){ return [buttons indexOfObject:answer]; };
+	[controller closeTab:nil];
+
+	// A tab keeps its unsaved copies when its entry leaves the tree: copy a
+	// file only on the left into the right, then delete the left one.
+	CompareDiffView* onlyLeft = Show(controller, @"left-only.txt");
+	CHECK(WaitUntil(^{ return (BOOL)!onlyLeft.loading; }));
+	[controller copyToRight:nil];
+	CHECK(WaitUntil(^{ return (BOOL)!onlyLeft.loading; }) && onlyLeft.edited);
+	NSString* rightCopy = [fixture.right stringByAppendingPathComponent:@"left-only.txt"];
+	[NSFileManager.defaultManager removeItemAtPath:[fixture.left stringByAppendingPathComponent:@"left-only.txt"] error:nil];
+	[controller refresh:nil];
+	CHECK(WaitUntil(^{ return Loaded(controller); }));
+	Spin(0.5);
+	CHECK(onlyLeft.edited && onlyLeft.message == nil && [onlyLeft.rightTextView.string isEqualToString:@"untracked on the left\n"]);
+	[controller saveDocument:nil];
+	CHECK([Contents(fixture.right, @"left-only.txt") isEqualToString:@"untracked on the left\n"] && !onlyLeft.edited);
+	[NSFileManager.defaultManager removeItemAtPath:rightCopy error:nil];
+
+	// The entry becoming a folder on disk does not drop unsaved copies, even
+	// when a change of appearance compares them again.
+	CompareDiffView* grown = Show(controller, @"grown.txt");
+	CHECK(WaitUntil(^{ return (BOOL)!grown.loading; }));
+	[controller copyToRight:nil];
+	CHECK(WaitUntil(^{ return (BOOL)!grown.loading; }) && grown.edited);
+	NSString* grownLeft = [fixture.left stringByAppendingPathComponent:@"grown.txt"];
+	[NSFileManager.defaultManager removeItemAtPath:grownLeft error:nil];
+	[NSFileManager.defaultManager createDirectoryAtPath:grownLeft withIntermediateDirectories:NO attributes:nil error:nil];
+	[controller refresh:nil];
+	CHECK(WaitUntil(^{ return Loaded(controller); }));
+	CHECK(grown.edited && grown.message == nil);
+	BOOL dark = [[controller.window.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]] isEqualToString:NSAppearanceNameDarkAqua];
+	controller.window.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+	[grown viewDidChangeEffectiveAppearance]; // as AppKit does once it redraws
+	CHECK(WaitUntil(^{ return (BOOL)!grown.loading; }));
+	CHECK(grown.edited && grown.message == nil && [grown.rightTextView.string isEqualToString:@"short\n"]);
+	controller.window.appearance = nil;
+	[controller closeTab:nil]; // Don't Save
+
+	CompareWindowController.alertHandler = nil;
+	[controller close];
+}
+
 // Started on two files (named differently): just their comparison, which
 // copies changes, undoes them and follows edits to those two files only.
 static void TestFilePair ()
@@ -1200,12 +1370,14 @@ static void TestFilePair ()
 	NSMenuItem* expand = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(expandAllFolders:) keyEquivalent:@""];
 	CHECK(![controller validateMenuItem:mode] && ![controller validateMenuItem:expand]);
 
-	// Copying the change writes the right file; undo puts it back.
+	// Copying the change shows it; Save writes the right file; undo puts it back.
 	[NSApp sendAction:@selector(nextChange:) to:controller from:nil];
 	[controller copyToRight:nil];
 	CHECK(controller.lastProblem == nil);
-	CHECK([[NSString stringWithContentsOfFile:right encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"one\ntwo\nthree\n"]);
 	CHECK(WaitUntil(^{ return (BOOL)(!diff.loading && diff.changeCount == 0); }));
+	CHECK([[NSString stringWithContentsOfFile:right encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"one\n2\nthree\n"]);
+	[controller saveDocument:nil];
+	CHECK([[NSString stringWithContentsOfFile:right encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"one\ntwo\nthree\n"]);
 	[controller.window.undoManager undo];
 	CHECK([[NSString stringWithContentsOfFile:right encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"one\n2\nthree\n"]);
 	CHECK(WaitUntil(^{ return (BOOL)(!diff.loading && diff.changeCount == 1); }));
@@ -1679,8 +1851,10 @@ static void TestLanguageServer ()
 		CHECK(compare_fixture::write(folder, @".clangd", @"") == nil); // the workspace root marker
 		CHECK(compare_fixture::write(folder, @"lib.cmpt", @"// shared\nfunc shared\n") == nil);
 	}
-	CHECK(compare_fixture::write(folders.left,  @"main.cmpt", @"func helper\ncall helper\ncall shared\ncall external\n") == nil);
-	CHECK(compare_fixture::write(folders.right, @"main.cmpt", @"// right\nfunc helper\ncall helper\ncall shared\ncall external\n") == nil);
+	CHECK(compare_fixture::write(folders.left,  @"main.cmpt", @"func helper\ncall helper\ncall shared\ncall external\ncall util\n") == nil);
+	CHECK(compare_fixture::write(folders.right, @"main.cmpt", @"// right\nfunc helper\ncall helper\ncall shared\ncall external\ncall util\n") == nil);
+	CHECK(compare_fixture::write(folders.left,  @"util.cmpt", @"// util\n// inserted\n// lines\nfunc util\n") == nil);
+	CHECK(compare_fixture::write(folders.right, @"util.cmpt", @"// util\nfunc util\n") == nil);
 	CHECK(compare_fixture::write(outside, @"ext.cmpt", @"// outside\n/* é */ func external\n") == nil);
 
 	NSMutableArray<NSURL*>* opened = [NSMutableArray array];
@@ -1715,6 +1889,26 @@ static void TestLanguageServer ()
 	CHECK(WaitUntil(^{ return (BOOL)(diff.hoverText != nil); }));
 	CHECK([diff.hoverText isEqualToString:@"func helper\n\nDocs for helper."]);
 
+	// With unsaved copies a side's text no longer matches the server's file:
+	// it is not asked until saved; the other side still is.
+	diff.changeHandler(diff, 0, NO); // the right's first line, copied to the left
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && [diff isEditedOnLeft:YES]);
+	[controller.window makeFirstResponder:left];
+	CHECK(![diff validateMenuItem:goToDefinition]);
+	left.selectedRange = NSMakeRange(0, 0);
+	[diff goToDefinitionAtIndex:RangeAfter(left.string, @"call ", @"helper").location onLeft:YES];
+	Spin(0.5);
+	CHECK(NSEqualRanges(left.selectedRange, NSMakeRange(0, 0)));
+	[diff showHoverAtIndex:RangeAfter(left.string, @"call ", @"helper").location onLeft:YES];
+	Spin(0.5);
+	CHECK(diff.hoverText == nil);
+	[controller.window makeFirstResponder:right];
+	CHECK([diff validateMenuItem:goToDefinition]);
+	[controller.window.undoManager undo];
+	CHECK(WaitUntil(^{ return (BOOL)!diff.loading; }) && !diff.edited);
+	[controller.window makeFirstResponder:left];
+	CHECK([diff validateMenuItem:goToDefinition]);
+
 	// In another file of the right folder (identical on both sides): its
 	// tab opens, on the right, at the definition.
 	NSUInteger tabs = controller.tabCount;
@@ -1726,6 +1920,37 @@ static void TestLanguageServer ()
 	CHECK(controller.window.firstResponder == lib.rightTextView);
 	CHECK(opened.count == 0);
 
+	// Into a tab with unsaved copies above the definition: the server's
+	// position is in the file on disk, so it moves with the copied lines.
+	CompareDiffView* util = Show(controller, @"util.cmpt");
+	CHECK(WaitUntil(^{ return (BOOL)!util.loading; }));
+	[controller copyToRight:nil]; // two lines inserted above “func util” on the right
+	CHECK(WaitUntil(^{ return (BOOL)!util.loading; }) && [util isEditedOnLeft:NO]);
+	[controller selectTabAtIndex:1];
+	[diff goToDefinitionAtIndex:RangeAfter(right.string, @"call ", @"util").location onLeft:NO];
+	CHECK(WaitUntil(^{ return (BOOL)(controller.selectedDiffView == util && util.rightTextView.selectedRange.length); }));
+	CHECK(NSEqualRanges(util.rightTextView.selectedRange, RangeAfter(util.rightTextView.string, @"func ", @"util")));
+	// The file also changes on disk; the tab keeps its copies, and the server
+	// answers for the newer file: mapped from that, not from what the tab read.
+	CHECK(compare_fixture::write(folders.right, @"util.cmpt", @"// newer\n// util\nfunc util\n") == nil);
+	NSRange definition = RangeAfter(util.rightTextView.string, @"func ", @"util");
+	BOOL landed = NO;
+	for(int attempt = 0; attempt < 20 && !landed; ++attempt) // until the server has the newer file
+	{
+		[controller selectTabAtIndex:1];
+		util.rightTextView.selectedRange = NSMakeRange(0, 0);
+		[diff goToDefinitionAtIndex:RangeAfter(right.string, @"call ", @"util").location onLeft:NO];
+		for(NSDate* until = [NSDate dateWithTimeIntervalSinceNow:1]; !landed && until.timeIntervalSinceNow > 0; )
+		{
+			[NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+			landed = controller.selectedDiffView == util && NSEqualRanges(util.rightTextView.selectedRange, definition);
+		}
+	}
+	CHECK(landed && util.edited);
+	[controller.window.undoManager undo];
+	CHECK(WaitUntil(^{ return (BOOL)(!util.loading && !util.edited); }));
+	[controller selectTabAtIndex:1];
+
 	// Outside the compared folders: TextMate opens it at the definition.
 	[controller selectTabAtIndex:1];
 	[diff goToDefinitionAtIndex:RangeAfter(left.string, @"call ", @"external").location onLeft:YES];
@@ -1735,7 +1960,7 @@ static void TestLanguageServer ()
 	CHECK(line == 2);
 	// TextMate counts columns in UTF-8 bytes: “é” is one UTF-16 unit, two bytes.
 	CHECK([opened.firstObject.query hasSuffix:@"&line=2&column=15"]);
-	CHECK(controller.tabCount == tabs + 1);
+	CHECK(controller.tabCount == tabs + 2); // lib.cmpt and util.cmpt
 
 	// Nothing to go to: nothing changes.
 	NSRange before = left.selectedRange;
@@ -1811,6 +2036,11 @@ int main (int argc, char const* argv[])
 			CHECK(writable.error == nil);
 			if(!writable.error)
 				TestTransfers(writable);
+
+			compare_fixture_t unsaved = compare_fixture::create(@COMPARE_TEST_GIT);
+			CHECK(unsaved.error == nil);
+			if(!unsaved.error)
+				TestUnsavedCopies(unsaved);
 
 			compare_fixture_t live = compare_fixture::create(@COMPARE_TEST_GIT);
 			CHECK(live.error == nil);
