@@ -704,3 +704,39 @@ final class TerminalTestDelegate: NSObject, OakTerminalPanelControllerDelegate {
     process.waitUntilExit()
     #expect(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "/Applications/Example Dir")
 }
+
+/// A window with a sheet attached ignores performClose:, so a caller that closes
+/// its window once the user confirms needs the answer after the sheet has gone.
+@MainActor
+@Test func closeConfirmationAnswersAfterItsSheetHasGone() async throws {
+    _ = NSApplication.shared
+    let controller = makeTerminalController()
+    controller.startSession()
+    defer { controller.stopSession() }
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView?.addSubview(controller.view)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    try #require(controller.terminal).send(txt: "sleep 30\n")
+    for _ in 0..<100 {
+        if controller.hasRunningWork { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(controller.hasRunningWork)
+
+    var answer: (canClose: Bool, sheetAttached: Bool)?
+    controller.confirmClose(in: window) { answer = ($0, window.attachedSheet != nil) }
+    let sheet = try #require(window.attachedSheet)
+    func button(_ title: String, in view: NSView?) -> NSButton? {
+        if let button = view as? NSButton, button.title == title { return button }
+        return view?.subviews.lazy.compactMap { button(title, in: $0) }.first
+    }
+    try #require(button("Close", in: sheet.contentView)).performClick(nil)
+    for _ in 0..<100 {
+        if answer != nil { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(answer?.canClose == true)
+    #expect(answer?.sheetAttached == false)
+}

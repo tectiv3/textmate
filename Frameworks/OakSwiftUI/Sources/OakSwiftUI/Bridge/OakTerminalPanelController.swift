@@ -394,7 +394,11 @@ private final class TerminalContainer: NSView {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Close")
         if let window = window ?? view.window, window.isVisible {
-            alert.beginSheetModal(for: window) { completion($0 == .alertSecondButtonReturn) }
+            // The sheet is still attached while its handler runs, and a window with a
+            // sheet ignores performClose:, so answer once it has gone.
+            alert.beginSheetModal(for: window) { response in
+                DispatchQueue.main.async { completion(response == .alertSecondButtonReturn) }
+            }
         } else {
             completion(alert.runModal() == .alertSecondButtonReturn)
         }
