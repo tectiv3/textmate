@@ -83,7 +83,7 @@ Without a language server for the file, ⌘-click selects as usual and both comm
 
 **File → Edit in TextMate** (⌘E) opens files in TextMate for editing. In the Files tab it opens the selected files on the side whose tree has focus (the left one unless you clicked the right). Each tree's context menu has the same command for its own side. In a file tab, the command is titled **Edit Left in TextMate** or **Edit Right in TextMate** after the focused side, and opens that side's file at the current change. Folders, and entries missing on that side, are not opened. Compare uses the TextMate it is embedded in, so a development build opens files in the development TextMate.
 
-Compare notices the saved file changing on disk and compares again, keeping the file tab on the same change. Unsaved edits in TextMate are not compared.
+Compare notices the saved file changing on disk and compares again, keeping the file tab on the same change. A file tab with unsaved copied changes keeps them instead; see [Saving copied changes](#saving-copied-changes). Unsaved edits in TextMate are not compared.
 
 ## Settings
 
@@ -99,11 +99,22 @@ Changes can be copied in either direction.
 
 - **In the Files tab**, click the → or ← arrow between the two trees, beside an entry, to copy that entry to the right or to the left; arrows appear only on rows that are differences themselves, and only where there is something to copy in that direction. Folders that merely contain differences (default background, amber dot) have no arrows; select one and use the menu commands below to copy everything that differs inside it. To copy several entries, select them and choose **Edit → Copy to the Right** (⌥⌘→) or **Copy to the Left** (⌥⌘←), or use the same commands in either tree's context menu. A file or link replaces the other side's entry. A folder copies every differing entry inside it; entries only on the destination side are left alone. Where the destination has a folder in place of a file, or a file in place of a folder, that entry is moved to the Trash first. Copying more than one item, or replacing a folder or file of the other kind, asks for confirmation first.
 - **Move to Trash** in a tree's context menu moves that side's entries to the Trash.
-- **In a file tab**, the arrows between the two sides, next to each change, copy that change to the right (→) or to the left (←). **Edit → Copy Change to the Right** and **Copy Change to the Left** copy the current change. The tab stays on the same change number afterwards.
+- **In a file tab**, the arrows between the two sides, next to each change, copy that change to the right (→) or to the left (←). **Edit → Copy Change to the Right** and **Copy Change to the Left** copy the current change. The copy is shown at once but not written: see below. The tab stays on the same change number afterwards.
 
-Compare only writes over what it compared: if a file changed on disk since it was compared, the copy is refused and asks you to compare again. Copies and their Undo never write outside the two compared folders, and never through a symbolic link that has taken the place of a folder (or of a compared folder itself) since the comparison. Unsaved changes in TextMate are not part of the comparison: Compare reads and writes the files on disk, and TextMate treats its writes like those of any other program.
+Copies in the Files tab, and moves to the Trash, write at once. Compare only writes over what it compared: if a file changed on disk since it was compared, the copy is refused and asks you to compare again. Copies and their Undo never write outside the two compared folders, and never through a symbolic link that has taken the place of a folder (or of a compared folder itself) since the comparison. Unsaved changes in TextMate are not part of the comparison: Compare reads and writes the files on disk, and TextMate treats its writes like those of any other program.
 
-Every write replaces the file atomically and keeps its permissions. **Edit → Undo** (⌘Z) reverses the last copy or move to the Trash, and **Redo** (⇧⌘Z) does it again. Undo is refused when a file has changed since, and Redo when anything it would change has changed since the Undo, including anything inside a folder it would move to the Trash.
+Every write replaces the file atomically and keeps its permissions. **Edit → Undo** (⌘Z) reverses the last copy, save or move to the Trash, and **Redo** (⇧⌘Z) does it again. Undo is refused when a file has changed since, and Redo when anything it would change has changed since the Undo, including anything inside a folder it would move to the Trash.
+
+### Saving copied changes
+
+A file tab holds the changes copied in it until you save them. The tab and the window show the edited dot while it has unsaved copies, and the sides show the copied text, compared again as it now stands. **Undo** and **Redo** take back or repeat one copy at a time, without writing anything.
+
+- **File → Save** (⌘S) writes the edited sides of the selected file tab, as one change that **Undo** reverses (restoring the files on disk). The copies before the save are no longer undone one at a time. A file that did not exist on that side is created with the other side's permissions.
+- If a file changed on disk since the tab read it (in TextMate, say), Save asks whether to overwrite it with the version shown, or to cancel. Until then the tab keeps your copies; a newer comparison, including **Compare Again**, does not replace them.
+- Closing the file tab, closing the window, quitting, and **Swap Left and Right** ask first: **Save**, **Don’t Save** (the copies are dropped), or **Cancel**.
+- Copying an entry in the Files tab, or moving it to the Trash, when its file tab has unsaved copies asks first: **Discard and Continue** drops them, as the write would replace the file.
+- **Edit in TextMate** opens the file on disk, which does not have the unsaved copies; Compare asks before opening it.
+- The language server has each file as it is on disk. On a side with unsaved copies, **Go to Definition**, ⌘-click and **Show Hover Info** are off until you save. A definition found from elsewhere in a tab with unsaved copies goes to where that line is now, after the copied changes.
 
 ## Development
 

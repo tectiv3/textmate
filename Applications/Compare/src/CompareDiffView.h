@@ -51,8 +51,27 @@
 // Copying a change: the arrows between the sides call this handler (the
 // window controller writes the file). The view only computes contents.
 @property (nonatomic, copy) void (^changeHandler)(CompareDiffView* view, NSInteger change, BOOL toRight);
-// The bytes the shown comparison was made from.
+// The bytes the shown comparison was made from: what was read from disk,
+// with any unsaved copied changes.
 - (NSData*)comparedDataOnLeft:(BOOL)left;
+
+// Copied changes are shown, not written: a side is edited while its contents
+// differ from what was read from disk (or last saved). While edited, a newer
+// comparison (showNode:) keeps the edits and only takes the new entry.
+@property (nonatomic, readonly, getter = isEdited) BOOL edited;
+- (BOOL)isEditedOnLeft:(BOOL)left;
+- (NSData*)savedDataOnLeft:(BOOL)left; // as read from disk, or last saved
+// Where that side's file is, or would be created, as last loaded: still
+// known after the entry left the tree, so unsaved copies can be saved.
+- (NSString*)filePathOnLeft:(BOOL)left;
+// Replaces one side's contents and compares again in memory.
+- (void)setContents:(NSData*)data onLeft:(BOOL)left;
+// The shown contents were written: they are the saved ones now.
+- (void)markSaved;
+// Drops unsaved copies and reads both files again.
+- (void)discardEdits;
+// Called when the edited state may have changed.
+@property (nonatomic, copy) void (^editedHandler)(CompareDiffView* view);
 // The destination file's contents with `change` copied from the other side.
 - (NSData*)contentsWithChange:(NSInteger)change toRight:(BOOL)toRight;
 
@@ -67,7 +86,9 @@
 // server reports them.
 @property (nonatomic, copy) void (^definitionHandler)(CompareDiffView* view, NSString* path, NSUInteger line, NSUInteger character, BOOL left);
 // Scrolls to the line on one side and selects the word at `character`. While
-// the file loads, this happens once it is shown.
+// the file loads, this happens once it is shown. The position is in the file
+// as it is on disk now (a server's): with unsaved copies it is moved to where
+// that line is in the text shown.
 - (void)revealLine:(NSUInteger)line character:(NSUInteger)character onLeft:(BOOL)left;
 
 // For tests.

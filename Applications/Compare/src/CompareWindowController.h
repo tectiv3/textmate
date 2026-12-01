@@ -12,6 +12,9 @@
 // to the TextMate.app this Compare is embedded in, or else an installed one.
 @property (class, nonatomic, copy) void (^editHandler)(NSArray<NSURL*>* urls);
 @property (nonatomic, readonly) NSString* lastProblem;
+// Answers questions instead of an alert (tests): the index of the button to
+// choose, given the question and the buttons in order.
+@property (class, nonatomic, copy) NSInteger (^alertHandler)(NSString* message, NSArray<NSString*>* buttons);
 
 - (instancetype)initWithLeftPath:(NSString*)left rightPath:(NSString*)right focus:(NSString*)focus;
 @property (nonatomic, readonly) NSString* leftPath;
@@ -32,4 +35,10 @@
 // The tree tab copies the selected entries; a file tab copies its current change.
 - (IBAction)copyToRight:(id)sender;
 - (IBAction)copyToLeft:(id)sender;
+
+// File tabs show copied changes without writing them; Save writes the
+// selected tab's. Closing a tab or the window, quitting and Swap ask first.
+- (IBAction)saveDocument:(id)sender;
+// Save, Don't Save or Cancel for every tab with unsaved copies; NO when cancelled.
+- (BOOL)resolveUnsavedChanges;
 @end
