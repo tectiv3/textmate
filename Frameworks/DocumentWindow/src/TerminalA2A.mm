@@ -12,6 +12,7 @@ NSString* const failed = @"TASK_STATE_FAILED";
 NSString* const rejected = @"TASK_STATE_REJECTED";
 NSString* const canceled = @"TASK_STATE_CANCELED";
 NSString* const httpSender = @"http";
+NSString* const notRegistered = @"This MCP helper is not registered for this terminal. Call a2a_opt_in with no arguments, then try again.";
 constexpr NSUInteger routeLimit = 64;
 constexpr NSUInteger taskLimit = 32;
 
@@ -92,11 +93,14 @@ NSString* taskCursor(NSDictionary* task) {
 @property NSString* terminal;
 @property NSString* bearer;
 @property NSString* credentialFile;
-@property pid_t peer;
+// The terminal is the reviewer, so every live MCP helper started in it may act
+// for it: an agent can run more than one, or outlive an old one. The route
+// retires when the last of them exits.
+@property NSMutableDictionary<NSNumber*, dispatch_source_t>* peers;
+@property BOOL live;
 @property NSString* projectPath;
 @property NSString* projectId;
 @property BOOL automatic;
-@property dispatch_source_t watch;
 @property NSMutableArray<TerminalA2ATask*>* tasks;
 @end
 @implementation TerminalA2ARoute
@@ -149,9 +153,10 @@ NSString* taskCursor(NSDictionary* task) {
 }
 
 - (void)retire:(TerminalA2ARoute*)route {
-    if(!route.watch) return;
-    dispatch_source_cancel(route.watch);
-    route.watch = nil;
+    if(!route.live) return;
+    route.live = NO;
+    for(dispatch_source_t watch in route.peers.allValues) dispatch_source_cancel(watch);
+    [route.peers removeAllObjects];
     if(_reviewers[route.terminal] == route) {
         [_reviewers removeObjectForKey:route.terminal];
         if(self.sessionEnded) self.sessionEnded(route.terminal);
@@ -168,7 +173,7 @@ NSString* taskCursor(NSDictionary* task) {
 // take a prompt; once claimed, canceled, or failed, it must not be typed at all.
 - (void)announce:(TerminalA2ATask*)task route:(TerminalA2ARoute*)route {
     if(self.terminalInput)
-        self.terminalInput(route.terminal, task.value[@"id"], [NSString stringWithFormat:@"TextMate: review request %@ is waiting. Use a2a_claim to take it, review the diff independently, and answer with a2a_reply.", task.value[@"id"]]);
+        self.terminalInput(route.terminal, task.value[@"id"], [NSString stringWithFormat:@"TextMate: review request %@ is waiting. Use a2a_claim to take it: the diff is in the task it returns, not in the editor. Review it independently and answer with a2a_reply.", task.value[@"id"]]);
 }
 
 - (void)withdraw:(TerminalA2ATask*)task route:(TerminalA2ARoute*)route {
@@ -198,47 +203,59 @@ NSString* taskCursor(NSDictionary* task) {
     [_routes removeAllObjects];
 }
 
-- (TerminalA2ARoute*)enroll:(NSString*)terminal peer:(pid_t)peer {
-    if(peer <= 0 || kill(peer, 0) != 0) return nil;
-    TerminalA2ARoute* old = _reviewers[terminal];
-    if(old && old.peer == peer) return old;
-    if(old) {
-        if(kill(old.peer, 0) == 0 || errno != ESRCH) return nil;
-        [self retire:old];
-    }
-    if(_routes.count >= routeLimit) {
-        NSUInteger retired = [_routes indexOfObjectPassingTest:^BOOL(TerminalA2ARoute* route, NSUInteger _, BOOL* stop) {
-            return !route.watch;
-        }];
-        if(retired == NSNotFound) return nil;
-        [_routes removeObjectAtIndex:retired];
-    }
-    TerminalA2ARoute* route = [[TerminalA2ARoute alloc] init];
-    route.identifier = uuid();
-    route.terminal = terminal;
-    route.peer = peer;
-    route.bearer = [uuid() stringByAppendingString:uuid()];
-    route.credentialFile = [_directory stringByAppendingPathComponent:[NSString stringWithFormat:@"a2a-%@.token", route.identifier]];
-    route.tasks = [NSMutableArray array];
-    int fd = open(route.credentialFile.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if(fd < 0) return nil;
-    NSData* data = [route.bearer dataUsingEncoding:NSASCIIStringEncoding];
-    BOOL written = write(fd, data.bytes, data.length) == (ssize_t)data.length;
-    close(fd);
-    if(!written) { unlink(route.credentialFile.fileSystemRepresentation); return nil; }
+- (void)peerExited:(pid_t)peer route:(TerminalA2ARoute*)route {
+    dispatch_source_t watch = route.peers[@(peer)];
+    if(!watch) return;
+    dispatch_source_cancel(watch);
+    [route.peers removeObjectForKey:@(peer)];
+    if(!route.peers.count) [self retire:route];
+}
 
-    route.watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, peer, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
-    if(!route.watch) { unlink(route.credentialFile.fileSystemRepresentation); return nil; }
+- (BOOL)watch:(pid_t)peer route:(TerminalA2ARoute*)route {
+    dispatch_source_t watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, peer, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    if(!watch) return NO;
     __weak TerminalA2A* weakSelf = self;
     __weak TerminalA2ARoute* weakRoute = route;
-    dispatch_source_set_event_handler(route.watch, ^{ [weakSelf retire:weakRoute]; });
-    dispatch_source_set_registration_handler(route.watch, ^{
-        if(kill(peer, 0) != 0 && errno == ESRCH) [weakSelf retire:weakRoute];
+    dispatch_source_set_event_handler(watch, ^{ [weakSelf peerExited:peer route:weakRoute]; });
+    dispatch_source_set_registration_handler(watch, ^{
+        if(kill(peer, 0) != 0 && errno == ESRCH) [weakSelf peerExited:peer route:weakRoute];
     });
-    _reviewers[terminal] = route;
-    [_routes addObject:route];
-    dispatch_resume(route.watch);
-    if(kill(peer, 0) != 0 && errno == ESRCH) { [self retire:route]; return nil; }
+    route.peers[@(peer)] = watch;
+    dispatch_resume(watch);
+    return YES;
+}
+
+- (TerminalA2ARoute*)enroll:(NSString*)terminal peer:(pid_t)peer {
+    if(peer <= 0 || kill(peer, 0) != 0) return nil;
+    TerminalA2ARoute* route = _reviewers[terminal];
+    if(route.peers[@(peer)]) return route;
+    if(!route) {
+        if(_routes.count >= routeLimit) {
+            NSUInteger retired = [_routes indexOfObjectPassingTest:^BOOL(TerminalA2ARoute* route, NSUInteger _, BOOL* stop) {
+                return !route.live;
+            }];
+            if(retired == NSNotFound) return nil;
+            [_routes removeObjectAtIndex:retired];
+        }
+        route = [[TerminalA2ARoute alloc] init];
+        route.identifier = uuid();
+        route.terminal = terminal;
+        route.bearer = [uuid() stringByAppendingString:uuid()];
+        route.credentialFile = [_directory stringByAppendingPathComponent:[NSString stringWithFormat:@"a2a-%@.token", route.identifier]];
+        route.tasks = [NSMutableArray array];
+        route.peers = [NSMutableDictionary dictionary];
+        int fd = open(route.credentialFile.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if(fd < 0) return nil;
+        NSData* data = [route.bearer dataUsingEncoding:NSASCIIStringEncoding];
+        BOOL written = write(fd, data.bytes, data.length) == (ssize_t)data.length;
+        close(fd);
+        if(!written || ![self watch:peer route:route]) { unlink(route.credentialFile.fileSystemRepresentation); return nil; }
+        route.live = YES;
+        _reviewers[terminal] = route;
+        [_routes addObject:route];
+    }
+    else if(![self watch:peer route:route]) return nil;
+    if(kill(peer, 0) != 0 && errno == ESRCH) { [self peerExited:peer route:route]; return nil; }
     return route;
 }
 
@@ -294,7 +311,7 @@ NSString* taskCursor(NSDictionary* task) {
             return TerminalA2AProblem(409, @"message_id_conflict", @"messageId already refers to a different message or delivery mode.");
         return @{ @"task": [task.value copy] };
     }
-    if(!route.watch) return TerminalA2AProblem(410, @"reviewer_unavailable", @"The reviewer is unavailable.");
+    if(!route.live) return TerminalA2AProblem(410, @"reviewer_unavailable", @"The reviewer is unavailable.");
     if(route.tasks.count >= taskLimit) {
         NSUInteger finished = [route.tasks indexOfObjectPassingTest:^BOOL(TerminalA2ATask* task, NSUInteger _, BOOL* stop) {
             return !active(task.value);
@@ -412,7 +429,7 @@ NSString* taskCursor(NSDictionary* task) {
     if((version || !isCard) && ![version isEqual:@"1.0"])
         return TerminalA2AProblem(400, @"version_not_supported", @"Set A2A-Version to 1.0.");
     if(isCard) {
-        if(!route.watch) return TerminalA2AProblem(410, @"reviewer_unavailable", @"The reviewer is unavailable.");
+        if(!route.live) return TerminalA2AProblem(410, @"reviewer_unavailable", @"The reviewer is unavailable.");
         return [self card:route];
     }
     if(!validBearer(headers[@"authorization"], route.bearer))
@@ -448,7 +465,7 @@ NSString* taskCursor(NSDictionary* task) {
     if([method isEqual:@"a2a_list_reviewers"]) {
         NSMutableArray* reviewers = [NSMutableArray array];
         for(TerminalA2ARoute* route in _routes) {
-            if(!route.watch || !sender.projectId || ![route.projectId isEqual:sender.projectId]) continue;
+            if(!route.live || !sender.projectId || ![route.projectId isEqual:sender.projectId]) continue;
             [reviewers addObject:@{ @"cardUrl": [self cardURL:route], @"projectPath": route.projectPath,
                 @"automatic": @(route.automatic), @"ownSession": @([route.terminal isEqual:session]) }];
         }
@@ -469,7 +486,7 @@ NSString* taskCursor(NSDictionary* task) {
             return editor_context::failure(@"messageId already refers to a different message, reviewer, or delivery mode.", @"message_id_conflict");
     }
     if(discover) {
-        if(!sender.projectId || sender.peer != peer)
+        if(!sender.projectId || !sender.peers[@(peer)])
             return editor_context::failure(@"Register this session with its project before requesting automatic review.", @"reviewer_unavailable");
         // Another terminal's agent reviews, never the sender's own. Retries stay on
         // the original route, even if another reviewer is now available or the
@@ -480,7 +497,7 @@ NSString* taskCursor(NSDictionary* task) {
             NSSet* waiting = [self waitingSessions];
             NSUInteger bestLoad = NSUIntegerMax;
             for(TerminalA2ARoute* candidate in _routes) {
-                if(!candidate.watch || !candidate.automatic || [candidate.terminal isEqual:session] || ![candidate.projectId isEqual:sender.projectId]) continue;
+                if(!candidate.live || !candidate.automatic || [candidate.terminal isEqual:session] || ![candidate.projectId isEqual:sender.projectId]) continue;
                 if([waiting containsObject:candidate.terminal]) { busy = YES; continue; }
                 NSUInteger pending = 0;
                 for(TerminalA2ATask* task in candidate.tasks) if(active(task.value)) ++pending;
@@ -523,7 +540,7 @@ NSString* taskCursor(NSDictionary* task) {
 
     TerminalA2ARoute* route = _reviewers[session];
     if([method isEqual:@"a2a_reply"]) {
-        if(!route || route.peer != peer) return editor_context::failure(@"Opt in from this MCP session first.", @"reviewer_unavailable");
+        if(!route.peers[@(peer)]) return editor_context::failure(notRegistered, @"reviewer_unavailable");
         NSString* outcome = arguments[@"outcome"];
         NSString* nextState = [outcome isEqual:@"rejected"] ? rejected : [outcome isEqual:@"failed"] ? failed : completed;
         for(TerminalA2ATask* task in route.tasks) {
@@ -556,7 +573,7 @@ NSString* taskCursor(NSDictionary* task) {
         }
         return @{ @"cardUrl": [self cardURL:route], @"windowId": window[@"windowId"], @"credentialFile": route.credentialFile };
     }
-    if(!route || route.peer != peer) return editor_context::failure(@"Opt in from this MCP session first.", @"reviewer_unavailable");
+    if(!route.peers[@(peer)]) return editor_context::failure(notRegistered, @"reviewer_unavailable");
     if(arguments[@"taskId"]) {
         for(TerminalA2ATask* task in route.tasks)
             if([task.value[@"id"] isEqual:arguments[@"taskId"]])

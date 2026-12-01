@@ -177,38 +177,60 @@ void test_editor_context_a2a_reviewer_process_exit ()
     [request appendBytes:"\n" length:1];
     auto bytes = static_cast<char const*>(request.bytes);
     size_t length = request.length;
-    int relay[2];
-    OAK_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, relay) == 0);
-    pid_t child = fork();
-    if(child == 0) {
-        // Use only POSIX calls in the forked child. Keep the peer alive after
-        // the request socket closes, until the parent closes the relay.
-        close(relay[0]);
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if(fd < 0 || connect(fd, (sockaddr*)&address, sizeof(address)) != 0 || write(fd, bytes, length) != (ssize_t)length)
-            _exit(1);
-        char buffer[1024];
-        ssize_t count;
-        while((count = read(fd, buffer, sizeof(buffer))) > 0)
-            if(write(relay[1], buffer, count) != count) _exit(2);
-        close(fd);
-        read(relay[1], buffer, 1);
-        _exit(0);
-    }
-    close(relay[1]);
-    OAK_ASSERT(child > 0);
-    NSDictionary* registration = editor_context::parse(editor_context::read_line(relay[0]));
-    NSString* card = registration[@"cardUrl"];
-    NSDictionary* competing = card ? context_test_query(environment, @"a2a_opt_in") : nil;
+    // Each child is an MCP helper that registers and stays alive until the
+    // parent closes its relay. A child closes the relays it inherits, or an
+    // earlier child would never see its relay close.
+    int inherited = -1;
+    auto spawnHelper = [&](int& relayOut) {
+        int relay[2];
+        OAK_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, relay) == 0);
+        pid_t child = fork();
+        if(child == 0) {
+            // Use only POSIX calls in the forked child.
+            close(relay[0]);
+            if(inherited >= 0) close(inherited);
+            int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+            if(fd < 0 || connect(fd, (sockaddr*)&address, sizeof(address)) != 0 || write(fd, bytes, length) != (ssize_t)length)
+                _exit(1);
+            char buffer[1024];
+            ssize_t count;
+            while((count = read(fd, buffer, sizeof(buffer))) > 0)
+                if(write(relay[1], buffer, count) != count) _exit(2);
+            close(fd);
+            read(relay[1], buffer, 1);
+            _exit(0);
+        }
+        close(relay[1]);
+        OAK_ASSERT(child > 0);
+        relayOut = inherited = relay[0];
+        return child;
+    };
+    auto finish = [](pid_t child, int relay) {
+        close(relay);
+        int status;
+        OAK_ASSERT(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    };
+    int firstRelay, secondRelay;
+    pid_t first = spawnHelper(firstRelay);
+    NSString* card = editor_context::parse(editor_context::read_line(firstRelay))[@"cardUrl"];
+    pid_t second = spawnHelper(secondRelay);
+    NSString* joined = editor_context::parse(editor_context::read_line(secondRelay))[@"cardUrl"];
     NSDictionary* queued = card ? context_test_query(environment, @"a2a_send_review",
         @{ @"cardUrl": card, @"review": @"Check the real peer exit." }) : nil;
-    close(relay[0]);
-    int status;
-    OAK_ASSERT(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     OAK_ASSERT(card != nil);
-    OAK_ASSERT([competing[@"code"] isEqual:@"reviewer_unavailable"]);
+    // A second helper in the same terminal joins the registration.
+    OAK_ASSERT([joined isEqual:card]);
     OAK_ASSERT([queued[@"task"][@"status"][@"state"] isEqual:@"TASK_STATE_SUBMITTED"]);
     NSDictionary* lookup = @{ @"cardUrl": card, @"taskId": queued[@"task"][@"id"] };
+
+    // One helper exiting leaves the terminal's registration to the other.
+    finish(first, firstRelay);
+    usleep(300000);
+    OAK_ASSERT([context_test_query(environment, @"a2a_get_task", lookup)[@"status"][@"state"] isEqual:@"TASK_STATE_SUBMITTED"]);
+    OAK_ASSERT([a2a_http(card, nil)[@"name"] isEqual:@"TextMate terminal reviewer"]);
+
+    // The last one exiting retires it and fails its reviews.
+    finish(second, secondRelay);
     NSDictionary* task;
     double deadline = editor_context::now() + 2;
     do {

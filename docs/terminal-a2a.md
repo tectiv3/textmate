@@ -37,8 +37,9 @@ to answer any review waiting for it first.
 TextMate announces the request by typing a line into the reviewing agent's
 terminal:
 
-> TextMate: review request `<task-id>` is waiting. Use a2a_claim to take it,
-> review the diff independently, and answer with a2a_reply.
+> TextMate: review request `<task-id>` is waiting. Use a2a_claim to take it:
+> the diff is in the task it returns, not in the editor. Review it
+> independently and answer with a2a_reply.
 
 The line is typed only when it cannot disturb you or the agent:
 
@@ -145,9 +146,13 @@ unsupported. Poll `GET <interface-url>/tasks/<task-id>`, list with
 `GET <interface-url>/tasks`, or cancel with
 `POST <interface-url>/tasks/<task-id>:cancel`.
 
-Closing the reviewer terminal or exiting its MCP process retires the route
-and marks outstanding tasks as failed. After that process exits, a new MCP
-process in the same tab can opt in and receive a new route. Recent task
+A route belongs to the terminal tab, not to one MCP process. Every live MCP
+helper started in the tab (an agent may run more than one, or start a new one
+while an old one lingers) joins the same route when it opts in, and any of
+them can claim and reply. Closing the reviewer terminal, or the exit of the
+last of its MCP processes, retires the route and marks outstanding tasks as
+failed. A new MCP process in the same tab can then opt in and receive a new
+route. Recent task
 results stay in memory and remain available through the original route,
 with a limit of 32 tasks per route and 64 routes. Older finished tasks and
 retired routes are evicted as their limits fill. The listener and task
