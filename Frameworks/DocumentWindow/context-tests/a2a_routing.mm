@@ -30,11 +30,14 @@ int main() {
         char pattern[] = "/tmp/textmate-routing-test-XXXXXX";
         require(mkdtemp(pattern) != nullptr, @"Could not create fixture directory.");
         TerminalA2A* gateway = [[RoutingTestGateway alloc] initWithDirectory:@(pattern)];
-        auto query = [&](NSString* session, NSString* method, NSDictionary* arguments = @{}) {
-            return [gateway perform:method arguments:arguments session:session peer:getpid()
+        auto queryFrom = [&](pid_t peer, NSString* session, NSString* method, NSDictionary* arguments = @{}) {
+            return [gateway perform:method arguments:arguments session:session peer:peer
                 provider:^EditorContextSnapshot*(NSString*, NSDictionary*) {
                     return [EditorContextSnapshot response:@{ @"windowId": @"routing-test" }];
                 }];
+        };
+        auto query = [&](NSString* session, NSString* method, NSDictionary* arguments = @{}) {
+            return queryFrom(getpid(), session, method, arguments);
         };
         for(NSString* session in @[@"sender", @"peer", @"unrelated"]) {
             NSDictionary* result = query(session, @"a2a_opt_in", @{
@@ -43,6 +46,12 @@ int main() {
                 @"automatic": @YES });
             require(result[@"cardUrl"] != nil, @"Registration failed.");
         }
+        // A second live helper in the reviewer's terminal (the agent may run more
+        // than one) joins its registration instead of being locked out.
+        pid_t second = getppid();
+        NSString* peerCard = query(@"peer", @"a2a_opt_in")[@"cardUrl"];
+        require([queryFrom(second, @"peer", @"a2a_opt_in")[@"cardUrl"] isEqual:peerCard], @"A second helper in the terminal was not admitted.");
+        require([queryFrom(1, @"peer", @"a2a_claim")[@"error"] containsString:@"a2a_opt_in"], @"An unregistered helper was not told to opt in.");
         NSMutableArray<NSArray<NSString*>*>* typed = [NSMutableArray array];
         NSMutableArray<NSArray<NSString*>*>* withdrawn = [NSMutableArray array];
         gateway.terminalInput = ^(NSString* session, NSString* key, NSString* text){
@@ -66,7 +75,7 @@ int main() {
         NSDictionary* reciprocal = query(@"peer", @"a2a_send_review", @{ @"review": @"The peer's diff.", @"messageId": @"peer-diff" });
         require([reciprocal[@"code"] isEqual:@"reviewer_busy"], @"A waiting agent was chosen as a reviewer.");
         require(withdrawn.count == 0, @"An announcement was withdrawn early.");
-        NSDictionary* claimed = query(@"peer", @"a2a_claim")[@"task"];
+        NSDictionary* claimed = queryFrom(second, @"peer", @"a2a_claim")[@"task"];
         require([claimed[@"id"] isEqual:taskID], @"The reviewing agent could not claim the review.");
         // Claimed by other means (the user asked the agent) before the line was typed.
         require(withdrawn.count == 1 && [withdrawn[0][0] isEqual:@"peer"] && [withdrawn[0][1] isEqual:taskID], @"A claimed review was still to be typed.");
@@ -76,7 +85,7 @@ int main() {
             @"review": @"Another diff.", @"messageId": @"stable-diff" })[@"code"] isEqual:@"message_id_conflict"], @"Conflicting retry was accepted.");
         NSDictionary* lookup = @{ @"cardUrl": submitted[@"cardUrl"], @"taskId": taskID };
         require([query(@"unrelated", @"a2a_get_task", lookup)[@"code"] isEqual:@"task_not_found"], @"Another sender read a private task.");
-        query(@"peer", @"a2a_reply", @{ @"taskId": taskID, @"findings": @"example.cc:12 regresses.", @"outcome": @"completed" });
+        queryFrom(second, @"peer", @"a2a_reply", @{ @"taskId": taskID, @"findings": @"example.cc:12 regresses.", @"outcome": @"completed" });
         NSDictionary* answered = query(@"sender", @"a2a_get_task", lookup);
         require([answered[@"status"][@"state"] isEqual:@"TASK_STATE_COMPLETED"] &&
             [answered[@"artifacts"][0][@"parts"][0][@"text"] isEqual:@"example.cc:12 regresses."], @"Findings did not reach the sender.");
