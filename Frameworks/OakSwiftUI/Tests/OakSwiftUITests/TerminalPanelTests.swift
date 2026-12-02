@@ -676,11 +676,15 @@ func makeTerminalController() -> OakTerminalPanelController {
 final class TerminalTestDelegate: NSObject, OakTerminalPanelControllerDelegate {
     var opened: (URL, Int, Int)?
     var workingDirectory: String?
+    var environment: [String: String]? // nil inherits the test's own
     var lastSessionClosed = 0
 
     func terminalPanel(_ panel: OakTerminalPanelController, openFile url: URL, line: Int, column: Int) { opened = (url, line, column) }
     func terminalPanelWorkingDirectory(_ panel: OakTerminalPanelController) -> String? { workingDirectory }
     func terminalPanelDidCloseLastSession(_ panel: OakTerminalPanelController) { lastSessionClosed += 1 }
+    func terminalPanel(_ panel: OakTerminalPanelController, environmentForDirectory directory: String) -> [String: String] {
+        environment ?? ProcessInfo.processInfo.environment
+    }
 }
 
 @Test func fishLoginRestoresBundleDirectoryAfterStartupFiles() throws {
@@ -739,4 +743,200 @@ final class TerminalTestDelegate: NSObject, OakTerminalPanelControllerDelegate {
     }
     #expect(answer?.canClose == true)
     #expect(answer?.sheetAttached == false)
+}
+
+@Test func groupTabArgumentsRunTheCommandThroughTheLoginShell() {
+    #expect(OakTerminalPanelController.shellLaunchArguments(shell: "/bin/zsh", requested: nil, command: "npm run dev") == ["-l", "-i", "-c", "npm run dev"])
+    #expect(OakTerminalPanelController.shellLaunchArguments(shell: "/bin/zsh", requested: nil, command: "  ") == ["-l"]) // a plain shell
+    #expect(OakTerminalPanelController.shellLaunchArguments(shell: "/bin/zsh", requested: nil) == ["-l"])
+    let fish = OakTerminalPanelController.shellLaunchArguments(shell: "/opt/homebrew/bin/fish", requested: nil, command: "tm-claude")
+    #expect(fish.first == "-l" && fish.contains("--init-command") && fish.suffix(3) == ["-i", "-c", "tm-claude"])
+    #expect(OakTerminalPanelController.shellLaunchArguments(shell: "/bin/sh", requested: [], command: "true") == ["-c", "true"])
+}
+
+/// A group's tabs open after the existing ones, the first of them selected: a command runs and its tab closes
+/// when it exits; an empty command is a plain shell; titles are set as a rename would set them.
+@MainActor
+@Test func terminalGroupOpensItsTabsAfterExistingOnes() async throws {
+    _ = NSApplication.shared
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TextMate terminal group \(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let controller = makeTerminalController()
+    let delegate = TerminalTestDelegate()
+    delegate.workingDirectory = folder.path
+    controller.delegate = delegate
+    defer { withExtendedLifetime(delegate) {} }
+    controller.startSession()
+    defer { controller.stopSession() }
+    #expect(controller.sessionCount == 1)
+
+    controller.openGroup(tabs: [
+        ["title": "Server", "command": "echo serving > server.txt; sleep 30"],
+        ["title": "Shell", "command": ""],
+        ["title": "", "command": "echo done > once.txt"],
+    ])
+    #expect(controller.sessionCount == 4)
+    #expect(controller.selectedSessionIndex == 1)
+    #expect(Array(controller.sessionTitles[1...2]) == ["Server", "Shell"])
+
+    func waitFor(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<100 {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+    #expect(try await waitFor { FileManager.default.fileExists(atPath: folder.appendingPathComponent("server.txt").path) })
+    #expect(try await waitFor { FileManager.default.fileExists(atPath: folder.appendingPathComponent("once.txt").path) })
+    #expect(try await waitFor { controller.sessionCount == 3 }) // the finished command's tab closed
+    #expect(controller.sessionTitles.contains("Server") && controller.sessionTitles.contains("Shell"))
+
+    controller.openGroup(tabs: []) // nothing to open
+    #expect(controller.sessionCount == 3)
+}
+
+/// The empty panel lists a single terminal and the groups, the default marked (Return opens it); a choice
+/// opens it, and the list comes back once the panel has no tabs again.
+@MainActor
+@Test func emptyPanelOffersTheTerminalGroups() async throws {
+    _ = NSApplication.shared
+    let controller = makeTerminalController()
+    controller.groupChoices = [
+        ["name": "Web dev", "tabs": [["title": "Server", "command": "sleep 30"], ["title": "Shell", "command": ""]]],
+        ["name": "Agents", "tabs": [["title": "Agent", "command": "sleep 30"]]],
+    ]
+    let chooser = try #require(controller.groupChooser)
+    #expect(chooser.choiceTitles == ["Single terminal (default)", "Web dev", "Agents"])
+    controller.defaultGroupName = "Agents"
+    #expect(chooser.choiceTitles == ["Single terminal", "Web dev", "Agents (default)"])
+    var edited = false
+    controller.editGroupsHandler = { edited = true }
+
+    chooser.click("Web dev")
+    #expect(controller.sessionCount == 2 && controller.sessionTitles == ["Server", "Shell"])
+    #expect(chooser.isHidden)
+    controller.stopSession()
+    #expect(controller.sessionCount == 0 && !chooser.isHidden) // offered again
+
+    chooser.chooseDefault() // Return
+    #expect(controller.sessionTitles == ["Agent"])
+    controller.stopSession()
+
+    chooser.click("Single terminal")
+    #expect(controller.sessionCount == 1)
+    controller.stopSession()
+
+    // What ⌃` opens starts again on an empty panel, not just the first time.
+    controller.startSession(groupTabs: [["title": "Agent", "command": "sleep 30"]])
+    #expect(controller.sessionTitles == ["Agent"])
+    controller.startSession(groupTabs: []) // already has tabs: nothing more
+    #expect(controller.sessionCount == 1)
+    controller.stopSession()
+
+    chooser.perform(Selector(("editGroups")))
+    #expect(edited)
+}
+
+/// A theme applied before the view loads still colours the empty panel's heading.
+@MainActor
+@Test func emptyPanelTakesAThemeAppliedBeforeLoading() throws {
+    let controller = makeTerminalController()
+    controller.applyTheme(OakTerminalTheme(background: .black, foreground: .green, caret: .green, selection: .gray))
+    let chooser = try #require(controller.groupChooser) // loads the view
+    #expect(chooser.headingColor == .green)
+}
+
+/// A terminal panel is created at almost no width when a project opens. The empty panel's list of groups
+/// is laid out by frames there: constraints that cannot fit get broken, and TextMate's exception handler
+/// turns the exception AppKit raises for that into a crash (seen with stack views). So the chooser adds
+/// no constraints at any width, and its buttons still sit side by side.
+@MainActor
+@Test func emptyPanelLaysOutByFramesAtAnyWidth() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let controller = makeTerminalController()
+    controller.groupChoices = [["name": "Web dev", "tabs": [["title": "Server", "command": "sleep 30"]]], ["name": "Agents", "tabs": [["title": "A", "command": ""]]]]
+    controller.defaultGroupName = "Web dev"
+    let chooser = try #require(controller.groupChooser)
+    controller.view.frame = NSRect(x: 0, y: 0, width: 4, height: 4)
+    try #require(window.contentView).addSubview(controller.view)
+
+    func subtree(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(subtree) }
+    for width: CGFloat in [4, 60, 400] {
+        controller.view.frame.size = NSSize(width: width, height: 120)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let views = subtree(chooser)
+        #expect(!views.contains { $0 is NSStackView }) // what crashed
+        #expect(views.allSatisfy { $0.translatesAutoresizingMaskIntoConstraints })
+        // Only frames (AppKit makes those inside its buttons too), never constraints that could conflict.
+        #expect(views.allSatisfy { $0.constraints.allSatisfy { NSStringFromClass(type(of: $0)) == "NSAutoresizingMaskLayoutConstraint" } }, "constraints at width \(width)")
+    }
+    let buttons = chooser.subviews.compactMap { $0 as? NSButton }.filter { $0.isBordered }
+    #expect(buttons.map(\.title) == ["Single terminal", "Web dev", "Agents"])
+    for (left, right) in zip(buttons, buttons.dropFirst()) {
+        #expect(left.frame.maxX < right.frame.minX && left.frame.midY == right.frame.midY)
+    }
+    #expect(abs(buttons.first!.frame.minX - (chooser.bounds.width - buttons.last!.frame.maxX)) <= 1) // centred
+    controller.view.removeFromSuperview()
+}
+
+/// A group tab's command runs where an ordinary tab's shell would: zsh reads .zshrc, so an alias defined
+/// there works (a login shell running `-c` alone skips .zshrc, and the alias is not found).
+@MainActor
+@Test func groupCommandSeesTheShellsInteractiveConfiguration() async throws {
+    _ = NSApplication.shared
+    guard FileManager.default.isExecutableFile(atPath: "/bin/zsh") else { return }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TextMate zshrc \(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try "alias tm_group_alias='echo from-zshrc > alias.txt'\n".write(to: folder.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+
+    let controller = OakTerminalPanelController()
+    controller.shellPath = "/bin/zsh" // the account's arguments, not a test override
+    let delegate = TerminalTestDelegate()
+    delegate.workingDirectory = folder.path
+    var environment = ProcessInfo.processInfo.environment
+    environment["ZDOTDIR"] = folder.path // this .zshrc, not the account's
+    delegate.environment = environment
+    controller.delegate = delegate
+    defer { withExtendedLifetime(delegate) {} }
+    defer { controller.stopSession() }
+    controller.openGroup(tabs: [["title": "Alias", "command": "tm_group_alias"]])
+
+    let file = folder.appendingPathComponent("alias.txt")
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: file.path) {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect((try? String(contentsOf: file, encoding: .utf8)) == "from-zshrc\n")
+}
+
+/// In a side panel (320 pt by default) five groups do not fit in one row: they wrap, every button stays
+/// inside the panel, none overlaps another, and each row is centred.
+@MainActor
+@Test func emptyPanelWrapsChoicesInANarrowPanel() throws {
+    _ = NSApplication.shared
+    let controller = makeTerminalController()
+    controller.groupChoices = ["Frontend", "Backend services", "Agents", "Documentation", "Release checks"].map { ["name": $0, "tabs": [["title": "t", "command": ""]]] }
+    let chooser = try #require(controller.groupChooser)
+    for width: CGFloat in [320, 160, 60] {
+        chooser.frame = NSRect(x: 0, y: 0, width: width, height: 400)
+        chooser.layoutSubtreeIfNeeded()
+        let buttons = chooser.subviews.compactMap { $0 as? NSButton }.filter { $0.isBordered }
+        #expect(buttons.count == 6)
+        for button in buttons {
+            #expect(button.frame.minX >= 0 && button.frame.maxX <= width, "\(button.title) outside at width \(width)")
+            #expect(button.frame.minY >= 0 && button.frame.maxY <= 400)
+        }
+        for (index, button) in buttons.enumerated() {
+            for other in buttons[(index + 1)...] { #expect(!button.frame.intersects(other.frame)) }
+        }
+        let rows = Dictionary(grouping: buttons) { $0.frame.midY }
+        #expect(rows.count > 1, "wrapped at width \(width)")
+        for row in rows.values {
+            let left = row.map(\.frame.minX).min()!, right = row.map(\.frame.maxX).max()!
+            #expect(abs(left - (width - right)) <= 1) // centred
+        }
+    }
 }

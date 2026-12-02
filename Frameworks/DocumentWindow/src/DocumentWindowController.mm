@@ -31,6 +31,8 @@
 #import <OakFoundation/OakFoundation.h>
 #import <OakFoundation/NSString Additions.h>
 #import <Preferences/Keys.h>
+#import <Preferences/Preferences.h>
+#import <Preferences/TerminalGroups.h>
 #import <OakTextView/OakDocumentView.h>
 #import <FileBrowser/FileBrowserViewController.h>
 #import <OakCommand/OakCommand.h>
@@ -523,6 +525,7 @@ static NSDictionary* ContextDocument(OakDocument* document)
 			});
 		};
 		self.terminalPanelController.terminalEnvironmentProvider = ^(NSString* directory){ return TerminalEnvironmentForDirectory(directory); };
+		self.terminalPanelController.editTerminalGroupsHandler = ^{ [terminalOwner editTerminalGroups:nil]; };
 		self.terminalPanelController.contextEnvironmentProvider = ^(NSUUID* session){
             return [EditorContextService.sharedService environmentForSession:session provider:^EditorContextSnapshot*(NSString* method, NSDictionary* arguments){
                 return [terminalOwner editorContextForMethod:method arguments:arguments];
@@ -738,6 +741,7 @@ static NSDictionary* ContextDocument(OakDocument* document)
 
 	// One edge for every window (Settings → Terminal); ignored when unchanged or invalid.
 	self.terminalPanelController.panelPosition = [NSUserDefaults.standardUserDefaults stringForKey:kUserDefaultsTerminalPanelPlacementKey];
+	[self.terminalPanelController updateTerminalGroupChoices]; // the empty panel's list
 
 	if(self.layoutView.fileBrowserOnRight != [[NSUserDefaults.standardUserDefaults stringForKey:kUserDefaultsFileBrowserPlacementKey] isEqualToString:@"right"])
 	{
@@ -2447,6 +2451,33 @@ static NSDictionary* ContextDocument(OakDocument* document)
 	[self updateTerminalTheme];
 }
 
+// View → Open Terminal Group ▸ and the terminal tab bar's menu: the group's
+// tabs after any existing ones (on a first start, instead of the default).
+- (IBAction)openTerminalGroup:(NSMenuItem*)sender
+{
+	NSDictionary* group = TerminalGroupNamed(TerminalGroups(), sender.representedObject);
+	if(![group[kTerminalGroupTabsKey] count])
+		return NSBeep();
+	self.terminalPanelController.panelVisible = YES;
+	[self.terminalPanelController openTabsOfTerminalGroup:group];
+	[self updateTerminalTheme];
+	[[self class] scheduleSessionBackup:self];
+}
+
+- (IBAction)editTerminalGroups:(id)sender
+{
+	[Preferences.sharedInstance showWindowWithPaneIdentifier:@"Terminal"];
+}
+
+// View → Terminal Panel ▸ Single Terminal: one more shell, showing the panel.
+- (IBAction)openSingleTerminal:(id)sender
+{
+	self.terminalPanelController.panelVisible = YES;
+	[self.terminalPanelController openTabsOfTerminalGroup:@{ kTerminalGroupTabsKey: @[ @{ } ] }];
+	[self updateTerminalTheme];
+	[[self class] scheduleSessionBackup:self];
+}
+
 - (IBAction)toggleTerminalPanel:(id)sender
 {
 	NSResponder* responder = self.window.firstResponder;
@@ -2880,9 +2911,17 @@ static NSDictionary* ContextDocument(OakDocument* document)
 	};
 
 	BOOL active = YES;
-	if([menuItem action] == @selector(toggleTerminalPanel:))
+	if([menuItem action] == @selector(openTerminalGroup:) || [menuItem action] == @selector(openSingleTerminal:))
 	{
-		[menuItem setTitle:self.terminalPanelController.panelVisible ? @"Hide Terminal Panel" : @"Show Terminal Panel"];
+		active = [menuItem action] == @selector(openSingleTerminal:) || [TerminalGroupNamed(TerminalGroups(), menuItem.representedObject)[kTerminalGroupTabsKey] count] > 0;
+#if !HAVE_OAK_SWIFTUI
+		active = NO;
+#endif
+	}
+	else if([menuItem action] == @selector(toggleTerminalPanel:))
+	{
+		NSString* group = TerminalDefaultGroup()[kTerminalGroupNameKey]; // what ⌃` opens
+		[menuItem setTitle:self.terminalPanelController.panelVisible ? @"Hide Terminal Panel" : group ? [NSString stringWithFormat:@"Show Terminal Panel (%@)", group] : @"Show Terminal Panel"];
 #if !HAVE_OAK_SWIFTUI
 		active = NO; // built without the Swift terminal component
 #endif

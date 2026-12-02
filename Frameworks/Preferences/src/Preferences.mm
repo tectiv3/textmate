@@ -131,6 +131,14 @@ static NSString* const kMASPreferencesSelectedViewKey = @"MASPreferences Selecte
 	return self;
 }
 
+- (void)showWindowWithPaneIdentifier:(NSString*)identifier
+{
+	// Read when the window appears; set directly too, for a window already showing.
+	[NSUserDefaults.standardUserDefaults setObject:identifier forKey:kMASPreferencesSelectedViewKey];
+	[self showWindow:self];
+	_preferencesViewController.selectedViewIdentifier = identifier;
+}
+
 - (void)windowDidMove:(NSNotification*)aNotification
 {
    [NSUserDefaults.standardUserDefaults setObject:NSStringFromPoint(NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame))) forKey:kMASPreferencesFrameTopLeftKey];

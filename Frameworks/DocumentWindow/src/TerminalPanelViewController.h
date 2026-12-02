@@ -35,7 +35,15 @@ extern NSString* const kTerminalPanelPositionBottom;
 // Test hook: raises or clears one session's unseen flag (state: done/blocked, nil clears) without a program report.
 - (void)simulateSessionAttentionAtIndex:(NSInteger)index state:(NSString*)state kind:(NSString*)kind;
 @property (nonatomic, readonly) BOOL hasTerminal; // YES once a shell has been started or received
-- (void)startTerminal; // starts the first shell in the directory from terminalDirectoryProvider
+- (void)startTerminal; // starts the first shell, or the default terminal group's tabs, in the directory from terminalDirectoryProvider
+// Adds a terminal group's tabs (TerminalGroups.h) after the existing ones and focuses the first.
+// Not named like the window's openTerminalGroup: action: this controller is in the responder
+// chain, so it would receive that menu action (with a menu item) whenever the panel has focus.
+- (void)openTabsOfTerminalGroup:(NSDictionary*)group;
+// The empty panel lists Single terminal and the groups, from Settings; call when they change.
+- (void)updateTerminalGroupChoices;
+// The empty panel's Edit Groups… link.
+@property (nonatomic, copy) void (^editTerminalGroupsHandler)(void);
 - (void)focusTerminal;
 // Types `text` as a prompt for the agent in a session once it reports that it is idle
 // and the user has no unsent input there; nil `text` withdraws the prompt under `key`.

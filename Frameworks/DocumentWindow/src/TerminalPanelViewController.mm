@@ -2,6 +2,7 @@
 #import "TerminalTabBarController.h"
 #import <OakAppKit/OakUIConstructionFunctions.h>
 #import <Preferences/Keys.h>
+#import <Preferences/TerminalGroups.h>
 #if HAVE_OAK_SWIFTUI
 	#import "OakSwiftUI-Swift.h"
 #endif
@@ -188,6 +189,11 @@ typedef NS_ENUM(NSInteger, TerminalDividerDrag) {
 		_terminalController.delegate = self;
 		_terminalController.contextEnvironmentProvider = self.contextEnvironmentProvider;
 		_terminalController.contextSessionClosed = self.contextSessionClosed;
+		_terminalController.editGroupsHandler = ^{
+			if(TerminalPanelViewController* strongSelf = weakSelf; strongSelf.editTerminalGroupsHandler)
+				strongSelf.editTerminalGroupsHandler();
+		};
+		[self updateTerminalGroupChoices];
 		[_panelView removeFromSuperview];
 		_panelView = _terminalController.view;
 		[self rebuildLayout];
@@ -268,7 +274,29 @@ typedef NS_ENUM(NSInteger, TerminalDividerDrag) {
 {
 #if HAVE_OAK_SWIFTUI
 	[self prepareTerminalController];
-	[_terminalController startSession];
+	[_terminalController startSessionWithGroupTabs:TerminalDefaultGroup()[kTerminalGroupTabsKey] ?: @[ ]];
+#endif
+}
+
+- (void)updateTerminalGroupChoices
+{
+#if HAVE_OAK_SWIFTUI
+	NSMutableArray* choices = [NSMutableArray array];
+	for(NSDictionary* group in TerminalGroups())
+	{
+		if([group[kTerminalGroupTabsKey] count])
+			[choices addObject:group];
+	}
+	_terminalController.groupChoices     = choices;
+	_terminalController.defaultGroupName = TerminalDefaultGroup()[kTerminalGroupNameKey];
+#endif
+}
+
+- (void)openTabsOfTerminalGroup:(NSDictionary*)group
+{
+#if HAVE_OAK_SWIFTUI
+	[self prepareTerminalController];
+	[_terminalController openGroupWithTabs:group[kTerminalGroupTabsKey]];
 #endif
 }
 

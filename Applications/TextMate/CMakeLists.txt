@@ -152,6 +152,11 @@ if(BUILD_TESTING)
     add_test(NAME worktree-compare-menu
       COMMAND worktree-compare-menu ${TEXTMATE_TEST_GIT_EXECUTABLE})
     set_tests_properties(worktree-compare-menu PROPERTIES TIMEOUT 120)
+
+    # View → Terminal Panel: the fixed item kept, groups listed, the default ticked.
+    add_executable(terminal-panel-menu tests/terminal_panel_menu.mm src/TerminalPanelMenu.mm)
+    target_link_libraries(terminal-panel-menu PRIVATE Preferences ${TEXTMATE_DEBUG_LIBS} "-framework Cocoa")
+    add_test(NAME terminal-panel-menu COMMAND terminal-panel-menu)
   endif()
 endif()
 

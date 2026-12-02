@@ -9,14 +9,14 @@ private final class TerminalContainer: NSView {
     weak var terminal: NSView?
     var tabBar: NSView?
     override var acceptsFirstResponder: Bool { true }
-    let emptyLabel = NSTextField(labelWithString: "No terminal sessions. Click + to open one.")
+    let chooser = TerminalGroupChooser(frame: .zero)
     weak var controller: OakTerminalPanelController?
     override func layout() {
         super.layout()
         // The container sets the bar's frame, so its height comes from what the bar asks for.
         let barHeight = min(max(0, tabBar?.intrinsicContentSize.height ?? 0), bounds.height)
         tabBar?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
-        emptyLabel.frame = NSRect(x: 8, y: barHeight + max(0, (bounds.height - barHeight) / 2 - 10), width: max(0, bounds.width - 16), height: 20)
+        chooser.frame = NSRect(x: 0, y: barHeight, width: bounds.width, height: max(0, bounds.height - barHeight))
         let padding: CGFloat = 6
         terminal?.frame = NSRect(x: padding, y: barHeight + padding, width: max(32, bounds.width - 2 * padding), height: max(32, bounds.height - barHeight - 2 * padding))
     }
@@ -160,6 +160,22 @@ private final class TerminalContainer: NSView {
         delegate?.terminalPanel(self, openFile: url, line: line, column: column)
     }
     /// Replaces the account's login shell; used by tests so they do not depend on the user's rc files.
+    /// The terminal groups an empty panel offers, each `["name": String, "tabs": [["title": …, "command": …]]]`,
+    /// and the name of the default one (nil for a single terminal), highlighted so Return opens it.
+    @objc public var groupChoices: [[String: Any]] = [] { didSet { updateChooser() } }
+    @objc public var defaultGroupName: String? { didSet { updateChooser() } }
+    /// The empty panel's Edit Groups… link.
+    @objc public var editGroupsHandler: (() -> Void)?
+
+    private func updateChooser() {
+        guard isViewLoaded, let container = view as? TerminalContainer else { return }
+        let names = groupChoices.compactMap { $0["name"] as? String }
+        container.chooser.update(groups: names, defaultIndex: defaultGroupName.flatMap { names.firstIndex(of: $0) })
+    }
+
+    /// The empty panel's chooser, for tests.
+    var groupChooser: TerminalGroupChooser? { (view as? TerminalContainer)?.chooser }
+
     @objc public var shellPath: String?
     @objc public var shellArguments: [String]?
     @objc public var contextEnvironmentProvider: ((UUID) -> [String: String])?
@@ -185,7 +201,7 @@ private final class TerminalContainer: NSView {
         guard let colors = theme else { return }
         if isViewLoaded {
             view.layer?.backgroundColor = colors.background.cgColor
-            (view as? TerminalContainer)?.emptyLabel.textColor = colors.foreground
+            (view as? TerminalContainer)?.chooser.headingColor = colors.foreground
         }
         let palette = terminalPalette(background: colors.background, foreground: colors.foreground, syntaxColors: colors.syntaxColors)
         for session in sessions {
@@ -207,9 +223,19 @@ private final class TerminalContainer: NSView {
         container.layer?.masksToBounds = true
         container.controller = self
         view = container
-        container.emptyLabel.alignment = .center
-        container.emptyLabel.lineBreakMode = .byTruncatingTail
-        container.addSubview(container.emptyLabel)
+        container.chooser.onChoose = { [weak self] index in
+            guard let self else { return }
+            if let index, self.groupChoices.indices.contains(index), let tabs = self.groupChoices[index]["tabs"] as? [[String: String]] {
+                self.openGroup(tabs: tabs)
+            } else {
+                self.started = true
+                self.newTerminal()
+            }
+        }
+        container.chooser.onEditGroups = { [weak self] in self?.editGroupsHandler?() }
+        container.addSubview(container.chooser)
+        updateChooser()
+        updateTerminalColors() // a theme applied before the view loaded
         NotificationCenter.default.addObserver(self, selector: #selector(stopSession), name: NSApplication.willTerminateNotification, object: nil)
     }
 
@@ -219,18 +245,55 @@ private final class TerminalContainer: NSView {
         launchShell()
     }
 
+    /// Starts what ⌃` opens, the default terminal group's tabs or (with none) one shell, when the panel has no
+    /// tabs: on its first start, and again once every tab has closed. Does not take the focus.
+    @objc public func startSession(groupTabs tabs: [[String: String]]) {
+        guard sessions.isEmpty else { return }
+        started = true
+        if tabs.isEmpty { launchShell() } else { launchGroup(tabs) }
+    }
+
     @objc public func newTerminal() {
         launchShell()
         focusTerminal()
     }
 
-    /// Arguments for the login shell. nix-darwin's fish setup overwrites PATH from its own list, which drops the
-    /// bundle directory appended to the environment, so fish re-appends it from TM_MCP_SERVER once its startup files have run.
-    nonisolated static func shellLaunchArguments(shell: String, requested: [String]?) -> [String] {
-        if let requested { return requested }
-        guard URL(fileURLWithPath: shell).lastPathComponent == "fish" else { return ["-l"] }
-        let restore = "if set -q TM_MCP_SERVER; set -l d (path dirname $TM_MCP_SERVER); contains -- $d $PATH; or set -gxa PATH $d; end"
-        return ["-l", "--init-command", restore]
+    /// Opens a terminal group's tabs after the existing ones and selects the first of them. Each tab is
+    /// `["title": …, "command": …]`: a command runs through the login shell and its tab closes when it exits,
+    /// an empty one is a plain shell; an empty title keeps the one the shell reports.
+    @objc public func openGroup(tabs: [[String: String]]) {
+        guard !tabs.isEmpty else { return }
+        started = true
+        launchGroup(tabs)
+        focusTerminal()
+    }
+
+    private func launchGroup(_ tabs: [[String: String]]) {
+        let first = nextID
+        for tab in tabs {
+            launchShell(title: tab["title"], command: tab["command"])
+        }
+        selectSession(id: first)
+    }
+
+    /// Arguments for the login shell, running `command` when one is given. nix-darwin's fish setup overwrites PATH
+    /// from its own list, which drops the bundle directory appended to the environment, so fish re-appends it from
+    /// TM_MCP_SERVER once its startup files have run. A command runs in an interactive shell (`-i`) too, so it
+    /// sees what an ordinary tab does: zsh reads .zshrc, and fish its interactive configuration, only then.
+    nonisolated static func shellLaunchArguments(shell: String, requested: [String]?, command: String? = nil) -> [String] {
+        var arguments: [String]
+        if let requested {
+            arguments = requested
+        } else if URL(fileURLWithPath: shell).lastPathComponent == "fish" {
+            let restore = "if set -q TM_MCP_SERVER; set -l d (path dirname $TM_MCP_SERVER); contains -- $d $PATH; or set -gxa PATH $d; end"
+            arguments = ["-l", "--init-command", restore]
+        } else {
+            arguments = ["-l"]
+        }
+        if let command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            arguments += requested == nil ? ["-i", "-c", command] : ["-c", command]
+        }
+        return arguments
     }
 
     private static func existingDirectory(_ path: String?) -> String {
@@ -239,7 +302,7 @@ private final class TerminalContainer: NSView {
         return path
     }
 
-    private func launchShell() {
+    private func launchShell(title: String? = nil, command: String? = nil) {
         _ = view
         let launchDirectory = Self.existingDirectory(delegate?.terminalPanelWorkingDirectory?(self))
         let terminal = FileLinkTerminalView(frame: NSRect(x: 0, y: 0, width: max(32, view.bounds.width), height: max(32, view.bounds.height)))
@@ -261,7 +324,9 @@ private final class TerminalContainer: NSView {
         let id = nextID
         nextID += 1
         let sessionUUID = UUID()
-        sessions.append(Session(id: id, uuid: sessionUUID, terminal: terminal, title: Self.defaultTitle(forID: id)))
+        var session = Session(id: id, uuid: sessionUUID, terminal: terminal, title: Self.defaultTitle(forID: id))
+        session.customTitle = title.flatMap(Self.sanitizedTitle)
+        sessions.append(session)
         updateTerminalColors()
         selectSession(id: id)
 
@@ -293,7 +358,7 @@ private final class TerminalContainer: NSView {
         for key in Array(environment.keys) where key.hasPrefix("DYLD_") || key == "ASAN_OPTIONS" {
             environment.removeValue(forKey: key)
         }
-        terminal.startProcess(executable: shell, args: Self.shellLaunchArguments(shell: shell, requested: shellArguments), environment: environment.map { "\($0.key)=\($0.value)" }, currentDirectory: launchDirectory)
+        terminal.startProcess(executable: shell, args: Self.shellLaunchArguments(shell: shell, requested: shellArguments, command: command), environment: environment.map { "\($0.key)=\($0.value)" }, currentDirectory: launchDirectory)
     }
 
     // Run before AppKit's key-equivalent search: the editor and global bundle menu
@@ -459,7 +524,7 @@ private final class TerminalContainer: NSView {
         container.terminal?.removeFromSuperview()
         container.terminal = terminal
         if let terminal { container.addSubview(terminal, positioned: .below, relativeTo: container.tabBar) }
-        container.emptyLabel.isHidden = terminal != nil
+        container.chooser.isHidden = terminal != nil
         rebuildTabs()
         container.needsLayout = true
         container.layoutSubtreeIfNeeded()

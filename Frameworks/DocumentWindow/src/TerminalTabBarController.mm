@@ -1,4 +1,5 @@
 #import "TerminalTabBarController.h"
+#import <Preferences/TerminalGroups.h>
 #if HAVE_OAK_SWIFTUI
 #import "OakSwiftUI-Swift.h"
 #import <OakTabBarView/OakTabBarView.h>
@@ -117,6 +118,17 @@
 	NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Terminal"];
 	NSMenuItem* newTab = [menu addItemWithTitle:@"New Tab" action:@selector(newTerminal) keyEquivalent:@""];
 	newTab.target = self.controller;
+	// The window's openTerminalGroup:, through the responder chain.
+	NSMenu* groupsMenu = [[NSMenu alloc] initWithTitle:@"Open Group"];
+	for(NSDictionary* group in TerminalGroups())
+	{
+		if([group[kTerminalGroupTabsKey] count])
+			[groupsMenu addItemWithTitle:group[kTerminalGroupNameKey] action:@selector(openTerminalGroup:) keyEquivalent:@""].representedObject = group[kTerminalGroupNameKey];
+	}
+	if(groupsMenu.numberOfItems)
+		[groupsMenu addItem:NSMenuItem.separatorItem];
+	[groupsMenu addItemWithTitle:@"Edit Groups…" action:@selector(editTerminalGroups:) keyEquivalent:@""];
+	[menu addItemWithTitle:@"Open Group" action:NULL keyEquivalent:@""].submenu = groupsMenu;
 	if(index < 0 || index >= identifiers.count)
 		return menu;
 	NSMenuItem* rename = [menu addItemWithTitle:@"Rename Tab…" action:@selector(renameTabFromMenu:) keyEquivalent:@""];

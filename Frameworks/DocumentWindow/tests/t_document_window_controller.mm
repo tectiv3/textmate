@@ -5,6 +5,15 @@
 #import <objc/message.h>
 #import <document/OakDocumentController.h>
 
+// Sets a setting for this run only: in the registration domain, which is never
+// saved, after removing a saved value that would hide it. A test that aborts
+// (an assertion on the main queue ends the process) leaves nothing behind.
+static void SetTestSetting (NSString* key, id value)
+{
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+	[NSUserDefaults.standardUserDefaults registerDefaults:@{ key: value }];
+}
+
 // Settings → Terminal: one edge for every window, open or restored; the
 // position older versions saved per window is ignored.
 void test_terminal_panel_position_follows_the_setting ()
@@ -84,8 +93,6 @@ void test_window_without_documents_is_kept_for_file_browser_or_terminal ()
 // terminal panel when on, without it when off.
 void test_new_project_shows_terminal_panel_when_set ()
 {
-	NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-	id previous = [defaults objectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
 	for(NSNumber* setting in @[ @YES, @NO ])
 	{
 		char pattern[] = "/tmp/textmate-new-project-XXXXXX";
@@ -94,7 +101,7 @@ void test_new_project_shows_terminal_panel_when_set ()
 		dispatch_sync(dispatch_get_main_queue(), ^{
 			[NSApplication sharedApplication];
 			[DocumentWindowController disableSessionSave];
-			[defaults setBool:setting.boolValue forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+			SetTestSetting(kUserDefaultsTerminalPanelVisibleForNewProjectsKey, setting);
 			[OakDocumentController.sharedInstance showFileBrowserAtPath:folder];
 			DocumentWindowController* opened = nil;
 			for(NSWindow* window in NSApp.windows)
@@ -112,9 +119,7 @@ void test_new_project_shows_terminal_panel_when_set ()
 		});
 		[NSFileManager.defaultManager removeItemAtPath:folder error:nil];
 	}
-	if(previous)
-			[defaults setObject:previous forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
-	else	[defaults removeObjectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	dispatch_sync(dispatch_get_main_queue(), ^{ SetTestSetting(kUserDefaultsTerminalPanelVisibleForNewProjectsKey, @NO); });
 }
 
 // With the setting on, every opened project shows the panel, whatever its
@@ -123,27 +128,26 @@ void test_new_project_shows_terminal_panel_when_set ()
 // leaves a reused window's panel as it is.
 void test_saved_project_state_decides_terminal_panel_visibility ()
 {
-	NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-	id previous = [defaults objectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
-	NSDictionary* hidden    = @{ @"documents": @[ ], @"terminalPanelVisible": @NO };
-	NSDictionary* showing   = @{ @"documents": @[ ], @"terminalPanelVisible": @YES };
-	NSDictionary* withFiles = @{ @"documents": @[ @{ @"path": @"/tmp/x" } ], @"terminalPanelVisible": @NO };
-	NSDictionary* older     = @{ @"documents": @[ ] }; // saved before the panel existed
-
-	[defaults setBool:YES forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
-	for(NSDictionary* project in @[ hidden, showing, withFiles, older ])
-		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:project] isEqual:@YES]);
-	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:nil] isEqual:@YES]);
-
-	[defaults setBool:NO forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
-	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:hidden] isEqual:@NO]);
-	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:showing] isEqual:@YES]);
-	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:withFiles] isEqual:@NO]);
-	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:older] isEqual:@NO]);
-	OAK_ASSERT([DocumentWindowController terminalPanelVisibilityForProjectState:nil] == nil);
-
-	// A reused window whose panel shows hides it for a project saved hidden.
+	// On the main queue: other tests change these settings too, and tests run in parallel.
 	dispatch_sync(dispatch_get_main_queue(), ^{
+		NSDictionary* hidden    = @{ @"documents": @[ ], @"terminalPanelVisible": @NO };
+		NSDictionary* showing   = @{ @"documents": @[ ], @"terminalPanelVisible": @YES };
+		NSDictionary* withFiles = @{ @"documents": @[ @{ @"path": @"/tmp/x" } ], @"terminalPanelVisible": @NO };
+		NSDictionary* older     = @{ @"documents": @[ ] }; // saved before the panel existed
+
+		SetTestSetting(kUserDefaultsTerminalPanelVisibleForNewProjectsKey, @YES);
+		for(NSDictionary* project in @[ hidden, showing, withFiles, older ])
+			OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:project] isEqual:@YES]);
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:nil] isEqual:@YES]);
+
+		SetTestSetting(kUserDefaultsTerminalPanelVisibleForNewProjectsKey, @NO);
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:hidden] isEqual:@NO]);
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:showing] isEqual:@YES]);
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:withFiles] isEqual:@NO]);
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:older] isEqual:@NO]);
+		OAK_ASSERT([DocumentWindowController terminalPanelVisibilityForProjectState:nil] == nil);
+
+		// A reused window whose panel shows hides it for a project saved hidden.
 		[NSApplication sharedApplication];
 		DocumentWindowController* reused = [[DocumentWindowController alloc] init];
 		TerminalPanelViewController* panel = [reused valueForKey:@"terminalPanelController"];
@@ -151,11 +155,87 @@ void test_saved_project_state_decides_terminal_panel_visibility ()
 		((void(*)(id, SEL, BOOL))objc_msgSend)(reused, @selector(setTerminalPanelVisibleForOpenedProject:), NO);
 		OAK_ASSERT(!panel.panelVisible);
 		[reused close];
-	});
 
-	if(previous)
-			[defaults setObject:previous forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
-	else	[defaults removeObjectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	});
+}
+
+// Terminal groups: from the menu, a group's tabs open after any existing
+// ones; on a first start, the default group opens instead of one shell, and a
+// default whose group is gone falls back to one shell.
+void test_terminal_groups_open_their_tabs ()
+{
+	dispatch_sync(dispatch_get_main_queue(), ^{ // as the other tests changing these settings
+		SetTestSetting(kUserDefaultsTerminalGroupsKey, @[ @{ @"name": @"Dev", @"tabs": @[ @{ @"title": @"Server", @"command": @"sleep 30" }, @{ @"title": @"Shell", @"command": @"" } ] } ]);
+		SetTestSetting(kUserDefaultsTerminalDefaultGroupKey, @"");
+		[NSApplication sharedApplication];
+		[DocumentWindowController disableSessionSave];
+		auto makePanel = ^(DocumentWindowController* controller){
+			TerminalPanelViewController* panel = [controller valueForKey:@"terminalPanelController"];
+			panel.terminalShellPath      = @"/bin/sh";
+			panel.terminalShellArguments = @[ ];
+			return panel;
+		};
+		NSMenuItem* dev = [[NSMenuItem alloc] initWithTitle:@"Dev" action:@selector(openTerminalGroup:) keyEquivalent:@""];
+		dev.representedObject = @"Dev";
+
+		// From the menu, on a window without a terminal: just the group's tabs.
+		DocumentWindowController* window = [[DocumentWindowController alloc] init];
+		TerminalPanelViewController* panel = makePanel(window);
+		[window performSelector:@selector(openTerminalGroup:) withObject:dev];
+		if(panel.hasTerminal) // built with the Swift terminal component
+		{
+			OAK_ASSERT(panel.panelVisible);
+			OAK_ASSERT_EQ(panel.terminalSessionIdentifiers.count, 2);
+			[window performSelector:@selector(openTerminalGroup:) withObject:dev]; // after the existing ones
+			OAK_ASSERT_EQ(panel.terminalSessionIdentifiers.count, 4);
+
+			// The menu's actions go up the responder chain from the focus, often in the panel: nothing
+			// there may answer them before the window (the panel controller once took openTerminalGroup:
+			// with the menu item as a group, and crashed).
+			NSView* focus = panel.view;
+			while(focus.subviews.count)
+				focus = focus.subviews.lastObject;
+			for(NSResponder* responder = focus; responder && responder != window.window; responder = responder.nextResponder)
+			{
+				for(NSString* action in @[ @"openTerminalGroup:", @"openSingleTerminal:", @"editTerminalGroups:" ])
+					OAK_ASSERT(![responder respondsToSelector:NSSelectorFromString(action)]);
+			}
+			OAK_ASSERT(![panel respondsToSelector:@selector(openTerminalGroup:)]);
+			[panel stopTerminal];
+
+			// View → Terminal Panel ▸ Single Terminal: one more shell each time.
+			DocumentWindowController* single = [[DocumentWindowController alloc] init];
+			TerminalPanelViewController* singlePanel = makePanel(single);
+			[single performSelector:@selector(openSingleTerminal:) withObject:nil];
+			OAK_ASSERT(singlePanel.panelVisible);
+			OAK_ASSERT_EQ(singlePanel.terminalSessionIdentifiers.count, 1);
+			[single performSelector:@selector(openSingleTerminal:) withObject:nil];
+			OAK_ASSERT_EQ(singlePanel.terminalSessionIdentifiers.count, 2);
+			[singlePanel stopTerminal];
+			[single close];
+
+			// A first start opens the default group; one that is gone, one shell.
+			SetTestSetting(kUserDefaultsTerminalDefaultGroupKey, @"Dev");
+			DocumentWindowController* withDefault = [[DocumentWindowController alloc] init];
+			TerminalPanelViewController* defaultPanel = makePanel(withDefault);
+			[defaultPanel startTerminal];
+			OAK_ASSERT_EQ(defaultPanel.terminalSessionIdentifiers.count, 2);
+			[defaultPanel stopTerminal];
+			[withDefault close];
+
+			SetTestSetting(kUserDefaultsTerminalDefaultGroupKey, @"Gone");
+			DocumentWindowController* fallback = [[DocumentWindowController alloc] init];
+			TerminalPanelViewController* fallbackPanel = makePanel(fallback);
+			[fallbackPanel startTerminal];
+			OAK_ASSERT_EQ(fallbackPanel.terminalSessionIdentifiers.count, 1);
+			[fallbackPanel stopTerminal];
+			[fallback close];
+		}
+		[window close];
+		[DocumentWindowController enableSessionSave];
+		SetTestSetting(kUserDefaultsTerminalGroupsKey, @[ ]); // no groups, no default: as other tests expect
+		SetTestSetting(kUserDefaultsTerminalDefaultGroupKey, @"");
+	});
 }
 
 void test_launch_restores_only_projects_with_unsaved_changes ()

@@ -103,6 +103,8 @@ NSString* const kUserDefaultsEnvironmentVariablesKey    = @"environmentVariables
 
 NSString* const kUserDefaultsTerminalPanelPlacementKey  = @"terminalPanelPlacement";
 NSString* const kUserDefaultsTerminalPanelVisibleForNewProjectsKey = @"terminalPanelVisibleForNewProjects";
+NSString* const kUserDefaultsTerminalGroupsKey          = @"terminalGroups";
+NSString* const kUserDefaultsTerminalDefaultGroupKey    = @"terminalDefaultGroup";
 
 // ================
 // = Command Line =
