@@ -24,6 +24,7 @@ static NSDictionary* default_settings ()
 		kUserDefaultsHTMLOutputPlacementKey:     @"window",
 		kUserDefaultsFileBrowserPlacementKey:    @"right",
 		kUserDefaultsTerminalPanelPlacementKey:  @"bottom",
+		kUserDefaultsTerminalPanelVisibleForNewProjectsKey: @NO,
 		kUserDefaultsShowFileExtensionsKey:      @NO,
 		kUserDefaultsEnvironmentVariablesKey:    default_environment(),
 		kUserDefaultsDisableBundleUpdatesKey:    @NO,
@@ -101,6 +102,7 @@ NSString* const kUserDefaultsEnvironmentVariablesKey    = @"environmentVariables
 // ============
 
 NSString* const kUserDefaultsTerminalPanelPlacementKey  = @"terminalPanelPlacement";
+NSString* const kUserDefaultsTerminalPanelVisibleForNewProjectsKey = @"terminalPanelVisibleForNewProjects";
 
 // ================
 // = Command Line =

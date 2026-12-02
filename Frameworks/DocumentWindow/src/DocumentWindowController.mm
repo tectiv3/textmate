@@ -2426,6 +2426,27 @@ static NSDictionary* ContextDocument(OakDocument* document)
 	return self.defaultProjectPath ?: self.projectPath ?: self.fileBrowser.path ?: [self.selectedDocument.path stringByDeletingLastPathComponent];
 }
 
++ (NSNumber*)terminalPanelVisibilityForProjectState:(NSDictionary*)project
+{
+	if([NSUserDefaults.standardUserDefaults boolForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey])
+		return @YES;
+	return project ? @([project[@"terminalPanelVisible"] boolValue]) : nil;
+}
+
+// For an opened project folder, in a new or reused window: shown, with its
+// shell started in the folder, or hidden (the shell keeps running); the
+// editor keeps the focus.
+- (void)setTerminalPanelVisibleForOpenedProject:(BOOL)visible
+{
+	if(self.terminalPanelController.panelVisible == visible)
+		return;
+	self.terminalPanelController.panelVisible = visible;
+	if(!visible)
+		return;
+	[self.terminalPanelController startTerminal];
+	[self updateTerminalTheme];
+}
+
 - (IBAction)toggleTerminalPanel:(id)sender
 {
 	NSResponder* responder = self.window.firstResponder;
@@ -3571,6 +3592,9 @@ static NSSet<NSUUID*>* BackedUpDocumentIdentifiers (NSString* sessionFolder)
 		[controller.fileBrowser goToURL:[NSURL fileURLWithPath:folder]];
 		[controller openAndSelectDocument:controller.documents[controller.selectedTabIndex] activate:YES];
 	}
+	// After the project's state is set up, which restores a saved visibility.
+	if(NSNumber* visible = [DocumentWindowController terminalPanelVisibilityForProjectState:project])
+		[controller setTerminalPanelVisibleForOpenedProject:visible.boolValue];
 	[controller bringToFront];
 }
 @end

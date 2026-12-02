@@ -36,6 +36,13 @@ extern NSNotificationName const DocumentWindowControllerScopeContextDidChangeNot
 + (BOOL)restoreSessionWithUnsavedChangesOnly:(BOOL)unsavedOnly;
 // The session projects restored by the above: those with a document backed up in sessionFolder.
 + (NSArray<NSDictionary*>*)sessionProjects:(NSArray<NSDictionary*>*)projects withUnsavedChangesInFolder:(NSString*)sessionFolder;
+// Whether opening a project folder shows (@YES) or hides (@NO) the terminal
+// panel. With Settings → Terminal → Show when opening a project on, it is
+// shown for every project. Otherwise the project's saved state decides (also
+// when it has no documents), and a folder without one leaves it as it is
+// (nil): a reused window keeps its terminal. Session restore at launch does
+// not use this: windows come back as they were.
++ (NSNumber*)terminalPanelVisibilityForProjectState:(NSDictionary*)project;
 + (void)disableSessionSave;
 + (void)enableSessionSave;
 + (BOOL)saveSessionIncludingUntitledDocuments:(BOOL)includeUntitled;

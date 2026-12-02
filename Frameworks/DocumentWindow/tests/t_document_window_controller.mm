@@ -3,6 +3,7 @@
 #import "../src/TerminalPanelViewController.h"
 #include <sys/xattr.h>
 #import <objc/message.h>
+#import <document/OakDocumentController.h>
 
 // Settings → Terminal: one edge for every window, open or restored; the
 // position older versions saved per window is ignored.
@@ -77,6 +78,84 @@ void test_window_without_documents_is_kept_for_file_browser_or_terminal ()
 			[DocumentWindowController enableSessionSave];
 		}
 	});
+}
+
+// Settings → Terminal → Show when opening a project: a folder opens with the
+// terminal panel when on, without it when off.
+void test_new_project_shows_terminal_panel_when_set ()
+{
+	NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+	id previous = [defaults objectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	for(NSNumber* setting in @[ @YES, @NO ])
+	{
+		char pattern[] = "/tmp/textmate-new-project-XXXXXX";
+		OAK_ASSERT(mkdtemp(pattern) != nullptr);
+		NSString* folder = [@(pattern) stringByResolvingSymlinksInPath];
+		dispatch_sync(dispatch_get_main_queue(), ^{
+			[NSApplication sharedApplication];
+			[DocumentWindowController disableSessionSave];
+			[defaults setBool:setting.boolValue forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+			[OakDocumentController.sharedInstance showFileBrowserAtPath:folder];
+			DocumentWindowController* opened = nil;
+			for(NSWindow* window in NSApp.windows)
+			{
+				DocumentWindowController* controller = (DocumentWindowController*)window.delegate;
+				if([controller isKindOfClass:DocumentWindowController.class] && [controller.defaultProjectPath.lastPathComponent isEqualToString:folder.lastPathComponent]) // unique; /tmp is /private/tmp
+					opened = controller;
+			}
+			OAK_ASSERT(opened != nil);
+			TerminalPanelViewController* panel = [opened valueForKey:@"terminalPanelController"];
+			OAK_ASSERT_EQ(panel.panelVisible, setting.boolValue);
+			[panel stopTerminal];
+			[opened close];
+			[DocumentWindowController enableSessionSave];
+		});
+		[NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+	}
+	if(previous)
+			[defaults setObject:previous forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	else	[defaults removeObjectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+}
+
+// With the setting on, every opened project shows the panel, whatever its
+// saved state. With it off, a project opened before keeps its own visibility
+// (also when saved without documents), and a folder without saved state
+// leaves a reused window's panel as it is.
+void test_saved_project_state_decides_terminal_panel_visibility ()
+{
+	NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+	id previous = [defaults objectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	NSDictionary* hidden    = @{ @"documents": @[ ], @"terminalPanelVisible": @NO };
+	NSDictionary* showing   = @{ @"documents": @[ ], @"terminalPanelVisible": @YES };
+	NSDictionary* withFiles = @{ @"documents": @[ @{ @"path": @"/tmp/x" } ], @"terminalPanelVisible": @NO };
+	NSDictionary* older     = @{ @"documents": @[ ] }; // saved before the panel existed
+
+	[defaults setBool:YES forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	for(NSDictionary* project in @[ hidden, showing, withFiles, older ])
+		OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:project] isEqual:@YES]);
+	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:nil] isEqual:@YES]);
+
+	[defaults setBool:NO forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:hidden] isEqual:@NO]);
+	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:showing] isEqual:@YES]);
+	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:withFiles] isEqual:@NO]);
+	OAK_ASSERT([[DocumentWindowController terminalPanelVisibilityForProjectState:older] isEqual:@NO]);
+	OAK_ASSERT([DocumentWindowController terminalPanelVisibilityForProjectState:nil] == nil);
+
+	// A reused window whose panel shows hides it for a project saved hidden.
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		[NSApplication sharedApplication];
+		DocumentWindowController* reused = [[DocumentWindowController alloc] init];
+		TerminalPanelViewController* panel = [reused valueForKey:@"terminalPanelController"];
+		panel.panelVisible = YES;
+		((void(*)(id, SEL, BOOL))objc_msgSend)(reused, @selector(setTerminalPanelVisibleForOpenedProject:), NO);
+		OAK_ASSERT(!panel.panelVisible);
+		[reused close];
+	});
+
+	if(previous)
+			[defaults setObject:previous forKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
+	else	[defaults removeObjectForKey:kUserDefaultsTerminalPanelVisibleForNewProjectsKey];
 }
 
 void test_launch_restores_only_projects_with_unsaved_changes ()

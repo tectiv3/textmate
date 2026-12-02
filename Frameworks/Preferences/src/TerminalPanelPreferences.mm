@@ -11,7 +11,8 @@
 	{
 		[OakStringListTransformer createTransformerWithName:@"OakTerminalPanelPlacementSettingsTransformer" andObjectsArray:@[ @"left", @"right", @"bottom" ]];
 		self.defaultsProperties = @{
-			@"terminalPanelPlacement": kUserDefaultsTerminalPanelPlacementKey,
+			@"terminalPanelPlacement":           kUserDefaultsTerminalPanelPlacementKey,
+			@"terminalPanelVisibleForNewProjects": kUserDefaultsTerminalPanelVisibleForNewProjectsKey,
 		};
 	}
 	return self;
@@ -27,11 +28,15 @@
 	};
 	MBCreateMenu(placementMenuItems, placementPopUp.menu);
 
+	NSButton* newProjectsCheckBox = OakCreateCheckBox(@"Show when opening a project");
+
 	NSGridView* gridView = [NSGridView gridViewWithViews:@[
-		@[ OakCreateLabel(@"Show terminal panel on:"), placementPopUp ],
+		@[ OakCreateLabel(@"Show terminal panel on:"), placementPopUp      ],
+		@[ NSGridCell.emptyContentView,                newProjectsCheckBox ],
 	]];
 	self.view = OakSetupGridViewWithSeparators(gridView);
 
+	[newProjectsCheckBox bind:NSValueBinding toObject:self withKeyPath:@"terminalPanelVisibleForNewProjects" options:nil];
 	[placementPopUp bind:NSSelectedTagBinding toObject:self withKeyPath:@"terminalPanelPlacement" options:@{ NSValueTransformerNameBindingOption: @"OakTerminalPanelPlacementSettingsTransformer" }];
 }
 @end
