@@ -2,6 +2,50 @@
 #import "../src/DocumentWindowController.h"
 #import "../src/TerminalPanelViewController.h"
 #include <sys/xattr.h>
+#import <objc/message.h>
+
+// Settings → Terminal: one edge for every window, open or restored; the
+// position older versions saved per window is ignored.
+void test_terminal_panel_position_follows_the_setting ()
+{
+	NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+	id previous = [defaults objectForKey:kUserDefaultsTerminalPanelPlacementKey];
+	__block DocumentWindowController* open;
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		[NSApplication sharedApplication];
+		[DocumentWindowController disableSessionSave];
+		[defaults setObject:@"bottom" forKey:kUserDefaultsTerminalPanelPlacementKey];
+		open = [[DocumentWindowController alloc] init];
+	});
+	TerminalPanelViewController* panel = [open valueForKey:@"terminalPanelController"];
+
+	[defaults setObject:@"left" forKey:kUserDefaultsTerminalPanelPlacementKey];
+	__block NSString* position;
+	for(int i = 0; i < 100; ++i) // windows hear of the change on the main queue
+	{
+		dispatch_sync(dispatch_get_main_queue(), ^{ position = panel.panelPosition; });
+		if([position isEqualToString:@"left"])
+			break;
+		usleep(20000);
+	}
+	OAK_ASSERT([position isEqualToString:@"left"]);
+
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		DocumentWindowController* restored = [[DocumentWindowController alloc] init];
+		// Private: restoring a project as a saved session does.
+		((void(*)(id, SEL, NSDictionary*, BOOL))objc_msgSend)(restored, @selector(setupControllerForProject:skipMissingFiles:), @{ @"terminalPanelPosition": @"right" }, YES);
+		TerminalPanelViewController* restoredPanel = [restored valueForKey:@"terminalPanelController"];
+		OAK_ASSERT([restoredPanel.panelPosition isEqualToString:@"left"]);
+		NSDictionary* session = ((NSDictionary*(*)(id, SEL, BOOL))objc_msgSend)(restored, @selector(sessionInfoIncludingUntitledDocuments:), YES);
+		OAK_ASSERT(session[@"terminalPanelPosition"] == nil);
+		[restored close];
+		[open close];
+		if(previous)
+				[defaults setObject:previous forKey:kUserDefaultsTerminalPanelPlacementKey];
+		else	[defaults removeObjectForKey:kUserDefaultsTerminalPanelPlacementKey];
+		[DocumentWindowController enableSessionSave];
+	});
+}
 
 void test_window_without_documents_is_kept_for_file_browser_or_terminal ()
 {

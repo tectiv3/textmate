@@ -736,6 +736,9 @@ static NSDictionary* ContextDocument(OakDocument* document)
 	self.autoRevealFile = [NSUserDefaults.standardUserDefaults boolForKey:kUserDefaultsAutoRevealFileKey];
 	self.documentView.hideStatusBar = [NSUserDefaults.standardUserDefaults boolForKey:kUserDefaultsHideStatusBarKey];
 
+	// One edge for every window (Settings → Terminal); ignored when unchanged or invalid.
+	self.terminalPanelController.panelPosition = [NSUserDefaults.standardUserDefaults stringForKey:kUserDefaultsTerminalPanelPlacementKey];
+
 	if(self.layoutView.fileBrowserOnRight != [[NSUserDefaults.standardUserDefaults stringForKey:kUserDefaultsFileBrowserPlacementKey] isEqualToString:@"right"])
 	{
 		self.oldWindowFrame = self.newWindowFrame = NSZeroRect;
@@ -2458,13 +2461,6 @@ static NSDictionary* ContextDocument(OakDocument* document)
 	[self.projectChangesController showWindow:sender];
 }
 
-- (IBAction)takeTerminalPanelPositionFrom:(NSMenuItem*)sender
-{
-	self.terminalPanelController.panelPosition = sender.representedObject;
-	[NSUserDefaults.standardUserDefaults setObject:self.terminalPanelController.panelPosition forKey:kUserDefaultsTerminalPanelPlacementKey];
-	[[self class] scheduleSessionBackup:self];
-}
-
 - (IBAction)toggleFileBrowser:(id)sender    { self.fileBrowserVisible = !self.fileBrowserVisible; }
 
 - (id)fileBrowserHistory                    { return self.fileBrowser.sessionState ?: _fileBrowserHistory; }
@@ -2870,13 +2866,6 @@ static NSDictionary* ContextDocument(OakDocument* document)
 		active = NO; // built without the Swift terminal component
 #endif
 	}
-	else if([menuItem action] == @selector(takeTerminalPanelPositionFrom:))
-	{
-		menuItem.state = [self.terminalPanelController.panelPosition isEqual:menuItem.representedObject] ? NSControlStateValueOn : NSControlStateValueOff;
-#if !HAVE_OAK_SWIFTUI
-		active = NO;
-#endif
-	}
 	else if([menuItem action] == @selector(toggleFileBrowser:))
 		[menuItem setTitle:self.fileBrowserVisible ? @"Hide File Browser" : @"Show File Browser"];
 	else if([menuItem action] == @selector(toggleHTMLOutput:))
@@ -3185,8 +3174,8 @@ static NSSet<NSUUID*>* BackedUpDocumentIdentifiers (NSString* sessionFolder)
 	if(NSString* htmlOutputSize = project[@"htmlOutputSize"])
 		self.htmlOutputSize = NSSizeFromString(htmlOutputSize);
 
-	if(NSString* position = project[@"terminalPanelPosition"])
-		self.terminalPanelController.panelPosition = position;
+	// The panel's edge is one setting for every window (Settings → Terminal);
+	// a terminalPanelPosition saved by older versions is ignored.
 	if(NSNumber* width = project[@"terminalPanelWidth"])
 		self.terminalPanelController.panelWidth = width.doubleValue;
 	if(NSNumber* height = project[@"terminalPanelHeight"])
@@ -3264,7 +3253,6 @@ static NSSet<NSUUID*>* BackedUpDocumentIdentifiers (NSString* sessionFolder)
 
 	res[@"miniaturized"]       = @([self.window isMiniaturized]);
 	res[@"terminalPanelVisible"] = @(self.terminalPanelController.panelVisible);
-	res[@"terminalPanelPosition"] = self.terminalPanelController.panelPosition;
 	res[@"terminalPanelWidth"] = @(self.terminalPanelController.panelWidth);
 	res[@"terminalPanelHeight"] = @(self.terminalPanelController.panelHeight);
 	res[@"htmlOutputSize"]     = NSStringFromSize(self.htmlOutputSize);

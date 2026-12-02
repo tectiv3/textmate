@@ -49,6 +49,13 @@ extern NSString* const kUserDefaultsEnvironmentVariablesKey;
 // = Terminal =
 // ============
 
+// The edge of every window the terminal panel docks to: left, right, or bottom (default).
+extern NSString* const kUserDefaultsTerminalPanelPlacementKey;
+
+// ================
+// = Command Line =
+// ================
+
 extern NSString* const kUserDefaultsMateInstallPathKey;
 extern NSString* const kUserDefaultsMateInstallVersionKey;
 

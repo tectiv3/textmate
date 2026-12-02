@@ -1,11 +1,11 @@
 #import "TerminalPanelViewController.h"
 #import "TerminalTabBarController.h"
 #import <OakAppKit/OakUIConstructionFunctions.h>
+#import <Preferences/Keys.h>
 #if HAVE_OAK_SWIFTUI
 	#import "OakSwiftUI-Swift.h"
 #endif
 
-NSString* const kUserDefaultsTerminalPanelPlacementKey = @"terminalPanelPlacement";
 NSString* const kTerminalPanelPositionLeft   = @"left";
 NSString* const kTerminalPanelPositionRight  = @"right";
 NSString* const kTerminalPanelPositionBottom = @"bottom";

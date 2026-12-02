@@ -153,7 +153,7 @@ static bool uninstall_mate (std::string const& path)
 @implementation TerminalPreferences
 - (id)init
 {
-	if(self = [super initWithNibName:@"TerminalPreferences" label:@"Terminal" image:PreferencesToolbarImage(@"terminal", @"Terminal", [NSImage imageNamed:@"Terminal" inSameBundleAsClass:[self class]])])
+	if(self = [super initWithNibName:@"TerminalPreferences" label:@"Command Line" image:PreferencesToolbarImage(@"apple.terminal", @"Command Line", [NSImage imageNamed:@"Terminal" inSameBundleAsClass:[self class]])])
 	{
 		[OakStringListTransformer createTransformerWithName:@"OakRMateInterfaceTransformer" andObjectsArray:@[ kRMateServerListenLocalhost, kRMateServerListenRemote ]];
 

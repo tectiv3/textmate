@@ -1,7 +1,6 @@
 #import <Cocoa/Cocoa.h>
 
-// Last-used panel edge, seeding new windows like the file browser's placement/width.
-extern NSString* const kUserDefaultsTerminalPanelPlacementKey;
+#import <Preferences/Keys.h> // kUserDefaultsTerminalPanelPlacementKey: Settings → Terminal
 
 // Values of panelPosition and of the saved placement.
 extern NSString* const kTerminalPanelPositionLeft;

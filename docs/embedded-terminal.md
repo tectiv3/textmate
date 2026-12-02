@@ -1,6 +1,6 @@
 # Embedded terminal
 
-Show the panel using View → Show Terminal Panel or Control–`. Choose its edge under View → Terminal Panel Position. The panel now contains a SwiftTerm terminal. The edge and size last chosen seed new windows. A restored window reopens with its own saved edge and size, which take precedence over those defaults, and a window created by detaching a tab copies the placement of the window it came from.
+Show the panel using View → Show Terminal Panel or Control–`. Choose its edge, left, right or bottom, with **Show terminal panel on** in **Settings → Terminal**; every open window moves its panel at once, and new windows use the same edge. The panel contains a SwiftTerm terminal. The size last chosen by dragging the divider seeds new windows, and a restored window reopens with its own saved size. (The **Command Line** settings page, formerly named Terminal, is unrelated: it installs the `mate` tool and configures the rmate server.)
 
 Each window starts one login shell on first use, using the account's configured shell. It starts in the project folder, the file browser's root, the current document's folder, or the home folder when none is available. Opening another document does not change an existing shell's directory.
 
