@@ -10,3 +10,11 @@ Added features:
 - Worktree, Folder and file comparison tool.
 - Reworked projects panel.
 - Surfaced scoped bundles in the top menu for faster access.
+
+
+
+## Legal
+
+The source for TextMate is released under the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+TextMate is a trademark of Allan Odgaard.
