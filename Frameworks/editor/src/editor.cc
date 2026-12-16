@@ -678,6 +678,18 @@ namespace ng
 		return NULL_STR;
 	}
 
+	static ng::ranges_t select_wrapped_content (ng::ranges_t const& ranges, size_t prefixSize, size_t suffixSize)
+	{
+		ng::ranges_t res;
+		for(auto range : ranges)
+		{
+			if(range.max().index - range.min().index >= prefixSize + suffixSize)
+				range = range_t(range.min().index + prefixSize, range.max().index - suffixSize, range.columnar, range.freehanded, range.unanchored, range.color);
+			res.push_back(range);
+		}
+		return res;
+	}
+
 	void editor_t::insert_with_pairing (std::string const& str, indent_correction_t indentCorrections, bool autoPairing, std::string const& scopeAttributes)
 	{
 		if(autoPairing && !has_selection())
@@ -695,7 +707,10 @@ namespace ng
 		std::string const autoInsert = autoPairing ? find_paired(str, scope(scopeAttributes)) : NULL_STR;
 		if(autoInsert != NULL_STR && has_selection())
 		{
+			bool const selectContent = plist::is_true(bundles::value_for_setting("smartTypingPairsSelectContent", scope(scopeAttributes)));
 			_selections = replace_helper(_buffer, _snippets, map(_buffer, _selections, transform::surround(str, autoInsert)));
+			if(selectContent)
+				_selections = select_wrapped_content(_selections, str.size(), autoInsert.size());
 		}
 		else if(autoInsert == NULL_STR || has_selection() || _selections.size() != 1 || _selections.last().columnar || (_selections.last().min().index < _buffer.size() && text::is_word_char(_buffer[_selections.last().min().index])))
 		{
